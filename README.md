@@ -25,7 +25,7 @@ Two scouts with field glasses stand on towers, one of them watching the crate. T
 so only the ground close behind a wall is hidden from them.
 
 Turning swings the crate outward. Turn left and you have to lean left, turn right and lean right, or
-you go down on one knee for a second. The bar at your feet shows the tip and which key to press.
+you go down on one knee and the crate is thrown aside. Go and lift it again. The bar at your feet shows the tip and which key to press.
 Left and right are the man's own. Standing still steadies the load.
 
 ## Where things are

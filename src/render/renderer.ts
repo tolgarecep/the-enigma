@@ -124,7 +124,12 @@ export class Renderer {
     s.enemies.forEach((e, i) => figure({ kind: e.def.outfit, crouched: false, loaded: false }, e.facing, e.speed, frame.enemies[i], i + 1, 'enemy', e.z));
     const man = actors[0];
     const lifting = p.lifting >= TUNING.player.liftTime * 0.45;
-    for (const i of s.items) if (!i.carried || lifting) add(this.crate, i.x, i.y, 'crate');
+    for (const i of s.items) {
+      if (i.carried && !lifting) continue;
+      // Thrown: off his shoulders, up a little, and down.
+      const f = 1 - i.air / TUNING.balance.throwTime;
+      add(this.crate, i.fromX + (i.x - i.fromX) * f, i.fromY + (i.y - i.fromY) * f, 'crate', i.air > 0 ? 1.5 * (1 - f) + 1.8 * f * (1 - f) : 0);
+    }
 
     this.updateWindow(man, dt);
     this.drawWorld(man);
@@ -293,7 +298,7 @@ export class Renderer {
         const d = base + 0.3 + Math.max(-0.15, Math.min(0.3, s.depth[o]));
         if (d < depth[k]) {
           // Behind something: keep a flat, open-weave silhouette.
-          if (a.who !== 'crate' && ((X + cam.x + Y + cam.y) & 1) === 0) out[k] = PALETTE[a.who === 'man' ? C.teal : C.redDark];
+          if (((X + cam.x + Y + cam.y) & 1) === 0) out[k] = PALETTE[a.who === 'man' ? C.teal : a.who === 'enemy' ? C.redDark : C.amber];
           continue;
         }
         depth[k] = d;
@@ -337,15 +342,15 @@ export class Renderer {
   }
 
   /** The load's balance, at his feet. Left end is his left; the key to press lights up. */
-  private balanceBar(man: Actor, tip: number, down: boolean, now: number): void {
+  private balanceBar(man: Actor, tip: number): void {
     const x = man.sx, y = man.sy + 10, half = 17;
-    const hot = Math.abs(tip) > 0.55 || down ? C.red : Math.abs(tip) > 0.2 ? C.amber : C.tealBright;
+    const hot = Math.abs(tip) > 0.55 ? C.red : Math.abs(tip) > 0.2 ? C.amber : C.tealBright;
     this.rect(x - half - 1, y, half * 2 + 3, 5, C.outline);
     this.rect(x - half, y + 1, half * 2 + 1, 3, C.shadow);
     this.rect(x, y + 1, 1, 3, C.dim);
-    if (!down || now % 0.3 < 0.15) this.rect(x + Math.round(tip * (half - 1)) - 1, y - 1, 3, 7, down ? C.red : hot);
+    this.rect(x + Math.round(tip * (half - 1)) - 1, y - 1, 3, 7, hot);
     for (const [key, side] of [['Q', -1], ['E', 1]] as const) {
-      const wanted = !down && tip * side < -0.2;
+      const wanted = tip * side < -0.2;
       const kx = x + side * (half + 7) - 2;
       this.rect(kx - 2, y - 3, 9, 11, C.outline);
       if (wanted) this.rect(kx - 1, y - 2, 7, 9, hot);
@@ -401,7 +406,7 @@ export class Renderer {
       }
     }
 
-    if (kg > 0 && s.phase === 'playing' && p.lifting <= 0) this.balanceBar(man, p.tip, p.stumbling > 0, now);
+    if (kg > 0 && s.phase === 'playing' && p.lifting <= 0) this.balanceBar(man, p.tip);
 
     // Load, bottom right.
     const label = `${kg} KG`;

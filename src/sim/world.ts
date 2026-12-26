@@ -79,6 +79,13 @@ export function buildSolids(level: LevelDef): Solid[] {
 /** How close to the broken edge of the block anyone can walk. */
 export const EDGE_INSET = 0.95;
 
+/** Is there room for a circle here? */
+export function isFree(x: number, y: number, r: number, solids: Solid[], level: LevelDef): boolean {
+  return x >= EDGE_INSET && y >= EDGE_INSET && x <= level.width - EDGE_INSET && y <= level.height - EDGE_INSET &&
+    solids.every((s) => s.z0 > 0.5 ||
+      Math.hypot(x - Math.max(s.x0, Math.min(x, s.x1)), y - Math.max(s.y0, Math.min(y, s.y1))) >= r);
+}
+
 /** Pushes a circle out of everything solid. Pushing out along the contact normal gives wall sliding. */
 export function resolveCircle(p: { x: number; y: number }, r: number, solids: Solid[], level: LevelDef): void {
   for (let pass = 0; pass < 4; pass++) {
