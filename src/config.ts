@@ -30,6 +30,28 @@ export const TUNING = {
     hudFull: 60,
   },
 
+  /**
+   * Balancing a load. Tip runs from -1 (falling to his left) to 1 (falling to his right).
+   * Turning swings the weight outward, so he has to lean into the turn to hold it.
+   */
+  balance: {
+    /** Kilograms at which the numbers below apply. Lighter loads tip less, heavier ones more. */
+    referenceLoad: 34,
+    /** Tip gained by a 90 degree turn at full loaded walking speed. */
+    tipPerQuarterTurn: 0.55,
+    /** Turning while crouched tips him this much as far. */
+    crouchFactor: 0.55,
+    /** Once tipping past steadyZone, it grows by this fraction of itself per second while walking. */
+    growth: 1,
+    steadyZone: 0.12,
+    /** Tip that settles by itself each second, inside the steady zone or standing still. */
+    settleRate: 0.9,
+    /** Tip corrected per second while leaning. Lean too long and he goes over the other way. */
+    leanRate: 1.6,
+    /** Seconds lost on one knee when he goes over. */
+    stumbleTime: 1,
+  },
+
   items: {
     crate: { name: 'SUPPLY CRATE', weight: 34 },
   },

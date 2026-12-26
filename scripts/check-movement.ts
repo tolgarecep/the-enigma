@@ -7,7 +7,7 @@ import { Game, loadFactor, type Controls } from '../src/sim/game.ts';
 const DT = 1 / TUNING.tickRate, R = TUNING.player.radius;
 let failed = false;
 const check = (ok: boolean, what: string) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed = true; };
-const none: Controls = { up: false, down: false, left: false, right: false, crouch: false, use: false };
+const none: Controls = { up: false, down: false, left: false, right: false, crouch: false, leanLeft: false, leanRight: false, use: false };
 const dirs: Partial<Controls>[] = [
   { up: true }, { up: true, right: true }, { right: true }, { down: true, right: true },
   { down: true }, { down: true, left: true }, { left: true }, { up: true, left: true },
@@ -106,4 +106,31 @@ const cruise = (load: boolean, crouch: boolean) => {
 const v = [cruise(false, false), cruise(true, false), cruise(false, true), cruise(true, true)];
 check(v[1] < v[0] * 0.7 && v[3] < v[2] * 0.7, `the crate slows him: walk ${v[0].toFixed(2)} -> ${v[1].toFixed(2)}, crouch ${v[2].toFixed(2)} -> ${v[3].toFixed(2)}`);
 check(loadFactor(34) > loadFactor(68), 'more weight, less speed');
+// Balance: a turn with the crate tips him outward, and leaning into it holds him up.
+{
+  /** Walks along the street, turns, and walks on. Returns the first tip, and whether he fell. */
+  const turn = (then: Partial<Controls>, lean: 'none' | 'into' | 'away', load = true) => {
+    g.reset();
+    const p = g.state.player;
+    Object.assign(p, { x: 4, y: 12, facing: Math.PI / 2 });
+    g.state.items[0].carried = load;
+    for (let i = 0; i < 40; i++) g.step({ ...none, down: true, left: true }, DT);
+    const straight = Math.abs(p.tip);
+    let first = 0, fell = false;
+    for (let i = 0; i < 100; i++) {
+      const push = lean === 'none' || Math.abs(p.tip) < 0.1 ? 0 : -Math.sign(p.tip) * (lean === 'into' ? 1 : -1);
+      g.step({ ...none, ...then, leanLeft: push < 0, leanRight: push > 0 }, DT);
+      if (i === 6) first = p.tip;
+      fell ||= p.stumbling > 0;
+    }
+    return { straight, first, fell };
+  };
+  // Heading +y (lower left), his left is the lower right of the screen and his right the upper left.
+  const left: Partial<Controls> = { down: true, right: true }, right: Partial<Controls> = { up: true, left: true };
+  const l = turn(left, 'none'), r = turn(right, 'none');
+  check(l.straight === 0 && l.first > 0.1 && r.first < -0.1, `turning left tips him right and the reverse (${l.first.toFixed(2)}, ${r.first.toFixed(2)}); straight on is steady`);
+  check(l.fell && r.fell && turn(left, 'away').fell, 'left alone, or leaning the wrong way, he stumbles');
+  check(!turn(left, 'into').fell && !turn(right, 'into').fell, 'leaning into the turn holds him up');
+  check(!turn(left, 'none', false).fell, 'without a load there is nothing to balance');
+}
 process.exit(failed ? 1 : 0);

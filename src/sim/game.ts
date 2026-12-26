@@ -9,6 +9,8 @@ const DEG = Math.PI / 180;
 export interface Controls {
   up: boolean; down: boolean; left: boolean; right: boolean;
   crouch: boolean;
+  /** Shifting a load toward his own left or right. */
+  leanLeft: boolean; leanRight: boolean;
   /** True only on the step the button went down. */
   use: boolean;
 }
@@ -34,6 +36,10 @@ export interface Player {
   speed: number;
   /** Seconds left of the lift, or 0. */
   lifting: number;
+  /** How far the load is tipping: -1 over to his left, 0 steady, 1 over to his right. */
+  tip: number;
+  /** Seconds left on one knee after losing his balance, or 0. */
+  stumbling: number;
   cover: Cover;
 }
 
@@ -53,6 +59,9 @@ export interface Enemy {
   suspicion: number;
   sees: boolean;
 }
+
+/** Down low, by choice or not. This is both how he is drawn and how tall he is to an enemy. */
+export const isLow = (p: Player): boolean => p.crouched || p.lifting > 0 || p.stumbling > 0;
 
 export type Phase = 'playing' | 'caught' | 'finished';
 
@@ -155,7 +164,7 @@ export class Game {
       phase: 'playing', time: 0, phaseTime: 0, caughtBy: -1,
       player: {
         x: start.x, y: start.y, vx: 0, vy: 0, facing: start.facing * DEG,
-        crouched: false, walked: 0, speed: 0, lifting: 0, cover: 'hidden',
+        crouched: false, walked: 0, speed: 0, lifting: 0, tip: 0, stumbling: 0, cover: 'hidden',
       },
       enemies: this.level.patrols.map(createEnemy),
       items: this.level.items.map((i) => ({
@@ -201,7 +210,9 @@ export class Game {
   private stepPlayer(c: Controls, dt: number): void {
     const T = TUNING.player;
     const p = this.state.player;
-    const factor = loadFactor(carriedWeight(this.state.items));
+    const kg = carriedWeight(this.state.items);
+    const factor = loadFactor(kg);
+    const faced = p.facing;
 
     const item = c.use ? this.itemInReach() : null;
     if (item) {
@@ -210,13 +221,14 @@ export class Game {
       p.facing = Math.atan2(item.y - p.y, item.x - p.x);
     }
     p.lifting = Math.max(0, p.lifting - dt);
+    p.stumbling = Math.max(0, p.stumbling - dt);
     p.crouched = c.crouch;
 
     // Screen axes in world space: right is (+x, -y), down is (+x, +y).
     const sx = Number(c.right) - Number(c.left), sy = Number(c.down) - Number(c.up);
     let wx = sx + sy, wy = sy - sx;
     const len = Math.hypot(wx, wy);
-    const moving = len > 0 && p.lifting <= 0;
+    const moving = len > 0 && p.lifting <= 0 && p.stumbling <= 0;
     const top = (p.crouched ? T.crouchSpeed : T.walkSpeed) * factor;
     if (moving) {
       wx = (wx / len) * top;
@@ -243,13 +255,34 @@ export class Game {
     // Lose whatever speed went into the wall, keep what slid along it.
     p.vx = mx / dt;
     p.vy = my / dt;
+
+    if (kg > 0 && p.lifting <= 0 && p.stumbling <= 0) {
+      this.balance(c, kg, angleDiff(faced, p.facing), p.speed / (T.walkSpeed * factor), dt);
+    }
+  }
+
+  /** The load as an upside-down pendulum on his back. `turned` is positive to his right. */
+  private balance(c: Controls, kg: number, turned: number, pace: number, dt: number): void {
+    const B = TUNING.balance, p = this.state.player;
+    const load = kg / B.referenceLoad;
+    // Turning left throws the weight to the right, and the other way round.
+    p.tip -= (turned / (Math.PI / 2)) * B.tipPerQuarterTurn * load * pace * (p.crouched ? B.crouchFactor : 1);
+    p.tip += (Number(c.leanRight) - Number(c.leanLeft)) * B.leanRate * dt;
+    const size = Math.abs(p.tip);
+    if (size <= B.steadyZone || pace < 0.05) p.tip -= Math.sign(p.tip) * Math.min(size, B.settleRate * dt);
+    else p.tip += p.tip * B.growth * load * Math.min(1, pace) * dt;
+    if (Math.abs(p.tip) >= 1) {
+      p.tip = 0;
+      p.stumbling = B.stumbleTime;
+      p.vx = p.vy = 0;
+    }
   }
 
   private stepEnemies(dt: number): void {
     const s = this.state, p = s.player;
     const { trackTurnRate } = TUNING.enemy;
     const S = TUNING.suspicion;
-    const height = p.crouched || p.lifting > 0 ? TUNING.player.crouchHeight : TUNING.player.standHeight;
+    const height = isLow(p) ? TUNING.player.crouchHeight : TUNING.player.standHeight;
     let exposed = false, seen = false;
     s.enemies.forEach((e, index) => {
       const dist = Math.hypot(p.x - e.x, p.y - e.y);

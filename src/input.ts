@@ -2,7 +2,7 @@ import type { Controls } from './sim/game.ts';
 
 const UP = ['KeyW', 'ArrowUp'], DOWN = ['KeyS', 'ArrowDown'], LEFT = ['KeyA', 'ArrowLeft'], RIGHT = ['KeyD', 'ArrowRight'];
 const CROUCH = ['ShiftLeft', 'ShiftRight'];
-const OURS = new Set([...UP, ...DOWN, ...LEFT, ...RIGHT, ...CROUCH, 'KeyE', 'KeyR']);
+const OURS = new Set([...UP, ...DOWN, ...LEFT, ...RIGHT, ...CROUCH, 'KeyQ', 'KeyE', 'KeyR']);
 
 export class Input {
   private readonly held = new Set<string>();
@@ -29,7 +29,7 @@ export class Input {
   /** Reads the buttons for one simulation step. Presses are reported once. */
   take(): Controls {
     const on = (keys: string[]) => keys.some((k) => this.held.has(k));
-    const c = { up: on(UP), down: on(DOWN), left: on(LEFT), right: on(RIGHT), crouch: on(CROUCH), use: this.use };
+    const c = { up: on(UP), down: on(DOWN), left: on(LEFT), right: on(RIGHT), crouch: on(CROUCH), leanLeft: on(['KeyQ']), leanRight: on(['KeyE']), use: this.use };
     this.use = false;
     return c;
   }

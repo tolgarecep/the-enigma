@@ -8,7 +8,7 @@
 import { writeFileSync } from 'node:fs';
 import { TUNING } from '../src/config.ts';
 import { LEVEL } from '../src/level.ts';
-import { carriedWeight, createEnemy, loadFactor, stepPatrol } from '../src/sim/game.ts';
+import { carriedWeight, createEnemy, Game, loadFactor, stepPatrol, type Controls } from '../src/sim/game.ts';
 import { angleDiff, clearLine, GROUND_VISION, hasLine, hiddenAt, SCOUT_VISION, sightFan } from '../src/sim/sight.ts';
 import { buildSolids, EDGE_INSET } from '../src/sim/world.ts';
 
@@ -164,6 +164,35 @@ const routes: Record<string, (x: number, y: number) => boolean> = {
   // Round by the street and the east breach: never enter the hall or the shops.
   long: (x, y) => !(x > 7.8 && x < 27.2 && y < 23.2) && !(x < 34 && y > 11 && y < 23.2 && x > 7.8),
 };
+const REACTION = 0.25;
+/** Walks a found path with the same buttons a player has. */
+function play(out: Step[], back: Step[], balance = true): { phase: string; peak: number; falls: number; time: number } {
+  const g = new Game(LEVEL), dt = 1 / TUNING.tickRate, path = [...out, ...back];
+  let peak = 0, falls = 0, wasDown = false;
+  // What he sees on the bar is a quarter of a second old by the time he acts on it.
+  const seen: number[] = Array(Math.round(REACTION * TUNING.tickRate)).fill(0);
+  for (let i = 0; i < 150 * TUNING.tickRate && g.state.phase === 'playing'; i++) {
+    const { player: p, time, items } = g.state;
+    const next = path.findIndex((s) => s.t >= time + 0.12), b = path.at(next)!, a = path[Math.max(0, next - 1)];
+    const f = next < 0 ? 1 : Math.max(0, Math.min(1, (time + 0.12 - a.t) / (b.t - a.t || 1)));
+    const dx = a.x + (b.x - a.x) * f - p.x, dy = a.y + (b.y - a.y) * f - p.y;
+    const c: Controls = { up: false, down: false, left: false, right: false, crouch: b.crouch, use: false, leanLeft: false, leanRight: false };
+    if (Math.hypot(dx, dy) > 0.12) {
+      const o = Math.round(Math.atan2(dx + dy, dx - dy) / (Math.PI / 4));
+      c.right = Math.abs(o) <= 1; c.left = Math.abs(o) >= 3; c.down = o >= 1 && o <= 3; c.up = o <= -1 && o >= -3;
+    }
+    c.use = !items[0].carried && time > out.at(-1)!.t + 0.1 && !!g.itemInReach();
+    seen.push(p.tip);
+    const tip = seen.shift()!;
+    if (balance) { c.leanLeft = tip > 0.2; c.leanRight = tip < -0.2; }
+    g.step(c, dt);
+    peak = Math.max(peak, ...g.state.enemies.map((e) => e.suspicion));
+    if (p.stumbling > 0 && !wasDown) falls++;
+    wasDown = p.stumbling > 0;
+  }
+  return { phase: g.state.phase, peak, falls, time: g.state.time };
+}
+
 const crate = LEVEL.items[0], { start, exit } = LEVEL;
 const kg = carriedWeight([{ type: crate.type, carried: true, weight: TUNING.items[crate.type].weight, x: 0, y: 0 }]);
 const length = (p: Step[]) => p.reduce((s, q, i) => s + (i ? Math.hypot(q.x - p[i - 1].x, q.y - p[i - 1].y) : 0), 0);
@@ -179,7 +208,13 @@ for (const [name, allowed] of Object.entries(routes)) {
   const back = search([last.x / CELL, last.y / CELL], Math.round((last.t + 1.2) / TICK),
     (x, y) => x > exit.x0 + 0.4 && x < exit.x1 - 0.4 && y > exit.y0 + 0.4 && y < exit.y1 - 0.4, kg, allowed);
   check(!!back, `${name} route out, carrying the crate` + (back ? `: ${(back.at(-1)!.t - last.t).toFixed(0)} s, ${Math.round(100 * back.filter((s) => s.crouch).length / back.length)}% crouched` : ''));
-  if (back) report[name] = { out, back };
+  if (!back) continue;
+  report[name] = { out, back };
+  const run = play(out, back);
+  check(run.phase === 'finished' && run.peak === 0 && run.falls === 0,
+    `${name} route played through, balancing the crate: ${run.phase}, ${run.time.toFixed(0)} s, ${run.falls} stumbles, suspicion ${run.peak.toFixed(2)}`);
+  const careless = play(out, back, false);
+  console.log(`     the same without balancing: ${careless.phase}, ${careless.falls} stumbles`);
 }
 
 // --- Low cover: crouching hides, standing does not -------------------------------------------
