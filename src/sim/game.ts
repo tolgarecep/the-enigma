@@ -1,6 +1,6 @@
 import { TUNING } from '../config.ts';
 import type { LevelDef, PatrolDef } from '../level.ts';
-import { angleDiff, hasLine, inCone } from './sight.ts';
+import { angleDiff, GROUND_VISION, hasLine, inCone, SCOUT_VISION, type Vision } from './sight.ts';
 import { buildSolids, resolveCircle, type Solid } from './world.ts';
 
 const DEG = Math.PI / 180;
@@ -39,6 +39,9 @@ export interface Player {
 
 export interface Enemy {
   def: PatrolDef;
+  vision: Vision;
+  /** Height he stands at: 0, or the top of his tower. */
+  z: number;
   x: number; y: number;
   facing: number;
   walked: number;
@@ -85,6 +88,8 @@ export function createEnemy(def: PatrolDef): Enemy {
   const first = def.route[0], next = def.route[1 % def.route.length];
   return {
     def, x: first.x, y: first.y,
+    vision: def.scout ? SCOUT_VISION : GROUND_VISION,
+    z: def.scout ? TUNING.scout.towerHeight : 0,
     facing: first.look ? first.look[0].angle * DEG : Math.atan2(next.y - first.y, next.x - first.x),
     walked: 0, speed: 0, target: 0,
     lookIndex: 0, lookLeft: first.look ? first.look[0].hold : 0,
@@ -94,7 +99,8 @@ export function createEnemy(def: PatrolDef): Enemy {
 
 /** Walks the route: go to the stop, look each way in turn, move on. */
 export function stepPatrol(e: Enemy, dt: number): void {
-  const { walkSpeed, turnRate, lookTurnRate } = TUNING.enemy;
+  const { walkSpeed, turnRate } = TUNING.enemy;
+  const { lookTurnRate } = e.def.scout ? TUNING.scout : TUNING.enemy;
   const stop = e.def.route[e.target];
   const dx = stop.x - e.x, dy = stop.y - e.y;
   const dist = Math.hypot(dx, dy);
@@ -241,18 +247,19 @@ export class Game {
 
   private stepEnemies(dt: number): void {
     const s = this.state, p = s.player;
-    const { viewDistance, trackTurnRate } = TUNING.enemy;
+    const { trackTurnRate } = TUNING.enemy;
     const S = TUNING.suspicion;
     const height = p.crouched || p.lifting > 0 ? TUNING.player.crouchHeight : TUNING.player.standHeight;
     let exposed = false, seen = false;
     s.enemies.forEach((e, index) => {
       const dist = Math.hypot(p.x - e.x, p.y - e.y);
-      const line = dist <= viewDistance && hasLine(e, p.x, p.y, height, this.solids);
+      const { range } = e.vision;
+      const line = dist <= range && hasLine(e, p.x, p.y, height, this.solids);
       e.sees = line && inCone(e, p.x, p.y);
       exposed ||= line;
       seen ||= e.sees;
       if (e.sees) {
-        const far = Math.min(1, dist / viewDistance);
+        const far = Math.min(1, dist / range);
         e.suspicion += dt / (S.fillTimeNear + (S.fillTimeFar - S.fillTimeNear) * far);
       } else {
         e.suspicion = Math.max(0, e.suspicion - dt / S.drainTime);

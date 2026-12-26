@@ -47,6 +47,15 @@ export const TUNING = {
     viewAngle: 64,
   },
 
+  /** Lookouts posted on towers. From up there they see over walls, but not through them. */
+  scout: {
+    /** Height of the platform. The eyes are enemy.eyeHeight above this. Tall walls are 2.35. */
+    towerHeight: 2.6,
+    lookTurnRate: 40,
+    viewDistance: 8,
+    viewAngle: 46,
+  },
+
   suspicion: {
     /** Seconds in view until caught, at touching distance and at the far end of the cone. */
     fillTimeNear: 0.35,

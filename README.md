@@ -20,6 +20,9 @@ Pushing to `main` publishes the game to https://tolgarecep.github.io/the-enigma/
 Red ground is what a scavenger sees. Hatched ground is safe if you are crouched. The eye over the
 man is shut when nobody near could see him, open when somebody could, and red when somebody does.
 
+Two scouts with field glasses stand on towers, one of them watching the crate. They see over walls,
+so only the ground close behind a wall is hidden from them.
+
 ## Where things are
 
 - `src/config.ts`: every tuning value (speeds, weights, view ranges, suspicion, camera)

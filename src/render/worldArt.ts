@@ -1,3 +1,4 @@
+import { TUNING } from '../config.ts';
 import type { LevelDef } from '../level.ts';
 import type { Solid } from '../sim/world.ts';
 import { bayer, hash, isoX, noise, rng, SUN, TX, TY } from './iso.ts';
@@ -308,7 +309,7 @@ export function* buildWorldArt(level: LevelDef, solids: Solid[]): Generator<void
   }
   low.mat = MAT.asphalt;
   low.tag = 3;
-  for (const s of solids) if (s.z0 === 0 && s.z1 > 1.7) low.box(s.x0, s.y0, CUT - 0.02, s.x1, s.y1, CUT + 0.02);
+  for (const s of solids) if (s.z0 === 0 && s.z1 > 1.7 && s.z1 !== TUNING.scout.towerHeight) low.box(s.x0, s.y0, CUT - 0.02, s.x1, s.y1, CUT + 0.02);
   const g2 = new GBuffer(ox, oy, w, h);
   g2.draw(base);
   g2.draw(low);

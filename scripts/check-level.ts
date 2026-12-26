@@ -3,13 +3,13 @@
  * sight test for a way in and out that is never seen, on each route, unloaded and loaded.
  * Vision is widened and timing blurred, so what it finds has slack in it.
  *
- *   node scripts/check-level.ts [output.json]
+ *   node scripts/check-level.ts [output.json] [short|long]
  */
 import { writeFileSync } from 'node:fs';
 import { TUNING } from '../src/config.ts';
 import { LEVEL } from '../src/level.ts';
 import { carriedWeight, createEnemy, loadFactor, stepPatrol } from '../src/sim/game.ts';
-import { angleDiff, clearLine, hasLine, sightFan } from '../src/sim/sight.ts';
+import { angleDiff, clearLine, GROUND_VISION, hasLine, hiddenAt, SCOUT_VISION, sightFan } from '../src/sim/sight.ts';
 import { buildSolids, EDGE_INSET } from '../src/sim/world.ts';
 
 const solids = buildSolids(LEVEL);
@@ -25,6 +25,11 @@ const clear = (x: number, y: number, r: number) =>
   solids.every((s) => s.z0 > 0.5 ||
     Math.hypot(x - Math.max(s.x0, Math.min(x, s.x1)), y - Math.max(s.y0, Math.min(y, s.y1))) >= r);
 LEVEL.patrols.forEach((p, i) => {
+  if (p.scout) {
+    const at = p.route[0];
+    check(p.route.length === 1 && LEVEL.props.some((q) => q.kind === 'tower' && q.x === at.x && q.y === at.y), `scout ${i} stands on a tower`);
+    return;
+  }
   let ok = true;
   p.route.forEach((a, k) => {
     const b = p.route[(k + 1) % p.route.length];
@@ -42,16 +47,15 @@ LEVEL.patrols.forEach((p, i) => {
   for (const def of LEVEL.patrols) {
     for (const stop of def.route) {
       for (let f = 0; f < 6; f++) {
-        const v = { x: stop.x, y: stop.y, facing: f * 1.05 };
+        const v = { x: stop.x, y: stop.y, facing: f * 1.05, vision: def.scout ? SCOUT_VISION : GROUND_VISION };
         const fan = sightFan(v, solids);
-        for (let i = 0; i < fan.reach.length; i += 3) {
-          for (let d = 0.6; d < TUNING.enemy.viewDistance; d += 0.37) {
+        for (let i = 0; i < fan.standing.length; i += 3) {
+          for (let d = 0.6; d < v.vision.range; d += 0.37) {
             const a = fan.start + i * fan.step, x = v.x + Math.cos(a) * d, y = v.y + Math.sin(a) * d;
             if (!clear(x, y, 0.05)) continue;
-            const hid = fan.hidden[i].some((h, k, l) => k % 2 === 0 && d > h && d < l[k + 1]);
             total += 2;
-            if ((d < fan.reach[i]) !== hasLine(v, x, y, TUNING.player.standHeight, solids)) wrong++;
-            if ((d < fan.reach[i] && !hid) !== hasLine(v, x, y, TUNING.player.crouchHeight, solids)) wrong++;
+            if (!hiddenAt(fan.standing[i], d) !== hasLine(v, x, y, TUNING.player.standHeight, solids)) wrong++;
+            if (!hiddenAt(fan.crouched[i], d) !== hasLine(v, x, y, TUNING.player.crouchHeight, solids)) wrong++;
           }
         }
       }
@@ -61,7 +65,7 @@ LEVEL.patrols.forEach((p, i) => {
 }
 
 // --- Space-time search -----------------------------------------------------------------------
-const CELL = 0.5, TICK = 0.05, HORIZON = 200;
+const CELL = 0.5, TICK = 0.05, HORIZON = 120;
 const W = Math.floor(LEVEL.width / CELL) + 1, H = Math.floor(LEVEL.height / CELL) + 1;
 const SLACK = { range: 0.35, angle: 0.1, time: 0.3 };
 
@@ -73,7 +77,7 @@ const tracks = LEVEL.patrols.map((def) => {
     out.push({ x: e.x, y: e.y, facing: e.facing });
     for (let k = 0; k < n; k++) stepPatrol(e, 1 / TUNING.tickRate);
   }
-  return out;
+  return { out, vision: e.vision, scout: !!def.scout };
 });
 
 const cache = new Map<number, boolean>();
@@ -84,13 +88,13 @@ function seenAt(cx: number, cy: number, tick: number, crouch: boolean): boolean 
   v = false;
   const x = cx * CELL, y = cy * CELL;
   const h = crouch ? TUNING.player.crouchHeight : TUNING.player.standHeight;
-  for (const tr of tracks) {
+  for (const { out: tr, vision, scout } of tracks) {
     const e = tr[Math.max(0, Math.min(tr.length - 1, tick))];
     const dx = x - e.x, dy = y - e.y, d = Math.hypot(dx, dy);
-    if (d > TUNING.enemy.viewDistance + SLACK.range) continue;
-    const half = (TUNING.enemy.viewAngle * Math.PI) / 360 + SLACK.angle;
-    if (d > 0.8 && Math.abs(angleDiff(e.facing, Math.atan2(dy, dx))) > half) continue;
-    if (!clearLine(e.x, e.y, TUNING.enemy.eyeHeight, x, y, h, solids)) continue;
+    if (d > vision.range + SLACK.range) continue;
+    const half = (vision.angle * Math.PI) / 360 + SLACK.angle;
+    if ((scout || d > 0.8) && Math.abs(angleDiff(e.facing, Math.atan2(dy, dx))) > half) continue;
+    if (!clearLine(e.x, e.y, vision.eye, x, y, h, solids)) continue;
     v = true;
     break;
   }
@@ -166,6 +170,7 @@ const length = (p: Step[]) => p.reduce((s, q, i) => s + (i ? Math.hypot(q.x - p[
 const report: Record<string, { out: Step[]; back: Step[] }> = {};
 console.log(`load ${kg} kg, speed x${loadFactor(kg).toFixed(2)}`);
 for (const [name, allowed] of Object.entries(routes)) {
+  if (process.argv[3] && process.argv[3] !== name) continue;
   const out = search([start.x / CELL, start.y / CELL], 0,
     (x, y) => Math.hypot(x - crate.x, y - crate.y) < TUNING.player.reach - 0.35, 0, allowed);
   check(!!out, `${name} route in, unloaded` + (out ? `: ${length(out).toFixed(0)} tiles, ${out.at(-1)!.t.toFixed(0)} s, ${Math.round(100 * out.filter((s) => s.crouch).length / out.length)}% crouched` : ''));
@@ -182,11 +187,17 @@ for (const [name, allowed] of Object.entries(routes)) {
   const bar = LEVEL.props.find((q) => q.kind === 'barrier' && !q.turn)!;
   let stand = 0, crouch = 0, n = 0;
   for (let back = 1.2; back <= 5; back += 0.4, n++) {
-    const v = { x: bar.x + 0.4, y: bar.y - back, facing: Math.PI / 2 }, y = bar.y + 0.28 + TUNING.player.radius + 0.05;
+    const v = { x: bar.x + 0.4, y: bar.y - back, facing: Math.PI / 2, vision: GROUND_VISION }, y = bar.y + 0.28 + TUNING.player.radius + 0.05;
     stand += Number(hasLine(v, bar.x, y, TUNING.player.standHeight, solids));
     crouch += Number(hasLine(v, bar.x, y, TUNING.player.crouchHeight, solids));
   }
   check(stand === n && crouch === 0, `behind a barrier: seen standing ${stand}/${n}, seen crouched ${crouch}/${n}`);
 }
 if (process.argv[2]) writeFileSync(process.argv[2], JSON.stringify(report));
+// --- Scouts see over tall walls, except right behind them --------------------------------------
+{
+  const wall = { x0: 3, x1: 3.4, y0: -9, y1: 9, z0: 0, z1: 2.35 }, h = TUNING.player.standHeight;
+  const eyes = (vision: typeof SCOUT_VISION, x: number) => hasLine({ x: 0, y: 0, facing: 0, vision }, x, 0, h, [wall]);
+  check(eyes(SCOUT_VISION, 6) && !eyes(SCOUT_VISION, 3.9) && !eyes(GROUND_VISION, 6), 'a scout sees over a tall wall, but not close behind it');
+}
 process.exit(failed ? 1 : 0);

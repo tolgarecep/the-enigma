@@ -1,4 +1,4 @@
-/** Collision, wall sliding, load and reset, checked against the real simulation. */
+/** Collision, wall sliding, load and camera, checked against the real simulation. Optional argument: random seed. */
 import { TUNING } from '../src/config.ts';
 import { LEVEL } from '../src/level.ts';
 import { Camera } from '../src/camera.ts';
@@ -47,7 +47,7 @@ check(worst < 0.01, `never inside anything (${tries} approaches, deepest ${worst
 check(stuck === 0, `never stuck (${stuck})`);
 
 // Long random walk.
-let seed = 7;
+let seed = Number(process.argv[2] ?? 7);
 const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 g.reset();
 worst = 0;
@@ -84,7 +84,7 @@ check(worst < 0.01, `never inside anything on a long random walk (deepest ${wors
     x = cam.x;
     y = cam.y;
   }
-  check(tremors === 0 && gap <= 5, `camera never trembles over 1000 s of erratic walking (${tremors} tremors, largest step ${gap} px)`);
+  check(tremors === 0 && gap <= 4, `camera never trembles over 1000 s of erratic walking (${tremors} tremors, largest step ${gap} px)`);
 }
 
 // Pushing diagonally at a long wall slides along it.
