@@ -8,6 +8,8 @@ npm install
 npm run dev
 ```
 
+Pushing to `main` publishes the game to https://tolgarecep.github.io/the-enigma/.
+
 | Key | |
 | --- | --- |
 | WASD / arrows | Move, relative to the screen |
