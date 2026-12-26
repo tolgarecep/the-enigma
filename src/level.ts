@@ -45,6 +45,8 @@ export interface PatrolDef {
   /** Posted on top of the tower at his (single) route point. */
   scout?: boolean;
   route: PatrolPoint[];
+  /** If set, he turns into a ghost at nightfall and drifts round this route, walls or not. */
+  ghostRoute?: PatrolPoint[];
 }
 
 export interface FloorDef {
@@ -168,6 +170,13 @@ export const LEVEL: LevelDef = {
         { x: 22.0, y: 13.2 },
         { x: 16.6, y: 13.8, look: [{ angle: 270, hold: 1.5 }] },
       ],
+      // Hall, shops, and back through the walls between them.
+      ghostRoute: [
+        { x: 21.5, y: 12.6, look: [{ angle: 300, hold: 1.2 }] },
+        { x: 21.5, y: 20.6, look: [{ angle: 90, hold: 1.4 }] },
+        { x: 12.6, y: 20.6, look: [{ angle: 180, hold: 1.2 }] },
+        { x: 12.6, y: 14.2, look: [{ angle: 270, hold: 1.4 }] },
+      ],
     },
     {
       // Checks the storage door, then the back room.
@@ -187,6 +196,13 @@ export const LEVEL: LevelDef = {
         { x: 21.6, y: 25.2, look: [{ angle: 270, hold: 1.6 }] },
         { x: 31.4, y: 25.4, look: [{ angle: 60, hold: 1.4 }, { angle: 0, hold: 1.4 }] },
         { x: 23.0, y: 25.2, look: [{ angle: 90, hold: 1.4 }] },
+      ],
+      // Street, back room, east side.
+      ghostRoute: [
+        { x: 30.4, y: 25.0, look: [{ angle: 100, hold: 1.4 }] },
+        { x: 30.4, y: 17.0, look: [{ angle: 200, hold: 1.4 }] },
+        { x: 36.0, y: 15.2, look: [{ angle: 90, hold: 1.4 }] },
+        { x: 36.0, y: 24.0, look: [{ angle: 150, hold: 1.2 }] },
       ],
     },
     {

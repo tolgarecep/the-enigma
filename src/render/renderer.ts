@@ -6,7 +6,7 @@ import { Backdrop } from './backdrop.ts';
 import { crateSprite, figureSprite, IDLE_FRAMES, strideLength, WALK_FRAMES, type Look, type Sprite } from './figure.ts';
 import { GLYPHS, textWidth } from './font.ts';
 import { bayer, hash, isoX, isoY, snap, SUN, TX, TY, TZ } from './iso.ts';
-import { C, PALETTE, PLAIN, TINT } from './palette.ts';
+import { C, GHOSTLY, MARK, MOONLIT, PALETTE, tablesFor, type Tables } from './palette.ts';
 import type { WorldArt } from './worldArt.ts';
 
 /** Where one person is to be drawn: positions already interpolated between simulation steps. */
@@ -20,6 +20,9 @@ interface Actor {
   up: number;
   sx: number; sy: number;
   who: 'man' | 'enemy' | 'crate';
+  /** For enemies: how much of him is there, and whether as a ghost. */
+  solid: number;
+  ghost: boolean;
 }
 
 /** Turns distance walked into a walk frame, surviving changes of stride. */
@@ -34,9 +37,6 @@ class Gait {
   }
 }
 
-const MARK = { none: 0, cone: 1, edge: 2, alert: 3, alertEdge: 4, exit: 5 };
-const MARK_TABLE = [PLAIN, TINT.cone, TINT.coneEdge, TINT.coneAlert, TINT.coneAlertEdge, TINT.exit];
-
 export class Renderer {
   vw = 0;
   vh = 0;
@@ -50,6 +50,8 @@ export class Renderer {
   private idx!: Uint8Array;
   private dark!: Uint8Array;
   private mark!: Uint8Array;
+  /** MOONLIT where the moon reaches, else 0. */
+  private moon!: Uint8Array;
   private floor!: Uint8Array;
   private depth!: Float32Array;
   private z!: Float32Array;
@@ -60,6 +62,12 @@ export class Renderer {
   private lastTime = 0;
   /** Seconds since the crate went on his back, for the first hint. */
   private carriedFor = 0;
+  private darkFor = 0;
+  private tables: Tables = tablesFor(0);
+  /** Sunlight only reaches things higher than this. It climbs as the sun sinks. */
+  private sunLine = -99;
+  /** 0 to 1 at the very end of dusk. The moon shines from where the sun did. */
+  private moonlight = 0;
 
   constructor(canvas: HTMLCanvasElement, world: WorldArt, cam: Camera) {
     this.canvas = canvas;
@@ -87,6 +95,7 @@ export class Renderer {
     this.idx = new Uint8Array(n);
     this.dark = new Uint8Array(n);
     this.mark = new Uint8Array(n);
+    this.moon = new Uint8Array(n);
     this.floor = new Uint8Array(n);
     this.depth = new Float32Array(n);
     this.z = new Float32Array(n);
@@ -97,7 +106,7 @@ export class Renderer {
   reset(): void {
     this.gaits = [];
     this.window = 0;
-    this.carriedFor = 0;
+    this.carriedFor = this.darkFor = 0;
   }
 
   draw(game: Game, frame: Frame, now: number): void {
@@ -107,10 +116,14 @@ export class Renderer {
     this.lastTime = now;
 
     const loaded = s.items.some((i) => i.carried);
+    this.darkFor = s.night >= 1 ? this.darkFor + dt : 0;
+    this.tables = tablesFor(s.night * s.night * (3 - 2 * s.night));
+    this.sunLine = s.night > 0 ? s.night * 6.5 - 0.6 : -99;
+    this.moonlight = Math.max(0, (s.night - 0.7) / 0.3);
     this.carriedFor = loaded ? this.carriedFor + dt : 0;
     const actors: Actor[] = [];
     const add = (sprite: Sprite, x: number, y: number, who: Actor['who'], up = 0) => {
-      actors.push({ sprite, x, y, up, who, sx: snap(isoX(x, y)) - cam.x, sy: snap(isoY(x, y, up)) - cam.y });
+      actors.push({ sprite, x, y, up, who, solid: 1, ghost: false, sx: snap(isoX(x, y)) - cam.x, sy: snap(isoY(x, y, up)) - cam.y });
     };
     const figure = (look: Look, facing: number, speed: number, pose: Pose, n: number, who: Actor['who'], up = 0) => {
       const gait = (this.gaits[n] ??= new Gait());
@@ -121,7 +134,15 @@ export class Renderer {
     figure({ kind: 'man', crouched: isLow(p), loaded: loaded && p.lifting < TUNING.player.liftTime * 0.45,
       tilt: Math.sign(p.tip) * (Math.abs(p.tip) > 0.55 ? 2 : Math.abs(p.tip) > 0.2 ? 1 : 0) || 0 },
       p.facing, p.speed, frame.man, 0, 'man');
-    s.enemies.forEach((e, i) => figure({ kind: e.def.outfit, crouched: false, loaded: false }, e.facing, e.speed, frame.enemies[i], i + 1, 'enemy', e.z));
+    s.enemies.forEach((e, i) => figure({ kind: e.def.outfit, crouched: false, loaded: false }, e.facing, e.form === 'man' ? e.speed : 0, frame.enemies[i], i + 1, 'enemy',
+      e.z + (e.form === 'man' ? 0 : s.night * (0.16 + Math.sin(now * 1.7 + i * 2) * 0.06))));
+    s.enemies.forEach((e, i) => {
+      // The man thins out to nothing in the first half of dusk. Something else gathers in the last part.
+      if (e.form === 'man') return;
+      const a = actors[i + 1];
+      a.ghost = s.night > 0.5;
+      a.solid = a.ghost ? Math.max(0, (s.night - 0.7) / 0.3) : 1 - s.night / 0.45;
+    });
     const man = actors[0];
     const lifting = p.lifting >= TUNING.player.liftTime * 0.45;
     for (const i of s.items) {
@@ -132,14 +153,14 @@ export class Renderer {
     }
 
     this.updateWindow(man, dt);
-    this.drawWorld(man);
-    for (const a of actors) this.castShadow(a);
-    s.enemies.forEach((e, i) => this.viewCone({ x: frame.enemies[i].x, y: frame.enemies[i].y, facing: e.facing, vision: e.vision }, e.suspicion > 0, game));
+    this.drawWorld(man, s.night);
+    for (const a of actors) if (!a.ghost) this.castShadow(a);
+    s.enemies.forEach((e, i) => e.form !== 'changing' && this.viewCone({ x: frame.enemies[i].x, y: frame.enemies[i].y, facing: e.facing, vision: e.vision }, e.suspicion > 0, e.form === 'ghost', game));
     this.exitMark(game, loaded, now);
 
     const over = s.phase !== 'playing';
-    for (let k = 0; k < out.length; k++) out[k] = MARK_TABLE[this.mark[k]][this.idx[k]];
-    if (over) for (let k = 0; k < out.length; k++) out[k] = TINT.fade[this.idx[k]];
+    for (let k = 0; k < out.length; k++) out[k] = this.tables.marks[this.mark[k] + this.moon[k]][this.idx[k]];
+    if (over) for (let k = 0; k < out.length; k++) out[k] = this.tables.fade[this.idx[k]];
 
     actors.sort((a, b) => a.x + a.y - b.x - b.y);
     for (const a of actors) this.drawActor(a, a.who === 'man' && p.cover === 'hidden' && this.threatened(game) && !over);
@@ -151,7 +172,7 @@ export class Renderer {
   /** Is anyone near enough for hiding to matter? */
   private threatened(game: Game): boolean {
     const { player, enemies } = game.state;
-    return enemies.some((e) => Math.hypot(e.x - player.x, e.y - player.y) < e.vision.range * 1.35);
+    return enemies.some((e) => e.form !== 'changing' && Math.hypot(e.x - player.x, e.y - player.y) < e.vision.range * 1.35);
   }
 
   /** Opens a window through tall things when they cover him, closes it when they no longer do. */
@@ -171,10 +192,10 @@ export class Renderer {
     this.window += Math.max(-260 * dt, Math.min(260 * dt, target - this.window));
   }
 
-  private drawWorld(man: Actor): void {
-    const { world, cam, vw, vh, idx, dark, depth, z, floor, backdrop } = this;
+  private drawWorld(man: Actor, night: number): void {
+    const { world, cam, vw, vh, idx, dark, depth, z, floor, backdrop, moon, moonlight } = this;
     const { full, cut } = world;
-    backdrop.aim(cam.x - cam.minX, cam.y + vh / 2 - cam.midY);
+    backdrop.aim(cam.x - cam.minX, cam.y + vh / 2 - cam.midY, night);
     this.mark.fill(0);
     const R = this.window, front = man.x + man.y + 0.35, cx = man.sx, cy = man.sy - 16;
     for (let y = 0; y < vh; y++) {
@@ -187,6 +208,7 @@ export class Renderer {
           const r = Math.hypot(x - cx, (y - cy) * 1.15);
           if (r < R - bayer(wx, wy) * 9) L = cut;
         }
+        moon[o] = 0;
         const c = k >= 0 ? L.color[k] : 255;
         if (c === 255) {
           idx[o] = dark[o] = backdrop.sample(x, y);
@@ -195,6 +217,10 @@ export class Renderer {
           floor[o] = 0;
         } else {
           idx[o] = c;
+          if (L.z[k] < this.sunLine + bayer(wx, wy) * 0.7) {
+            if (c !== L.shaded[k] && bayer(wx, wy) < moonlight) moon[o] = MOONLIT;
+            else idx[o] = L.shaded[k];
+          }
           dark[o] = L.shaded[k];
           depth[o] = L.depth[k];
           z[o] = L.z[k];
@@ -206,7 +232,7 @@ export class Renderer {
 
   /** Someone's long shadow, falling correctly over whatever it lands on. */
   private castShadow(a: Actor): void {
-    const { vw, vh, cam, idx, dark, depth, z } = this;
+    const { vw, vh, cam, idx, dark, depth, z, moon } = this;
     const { cast } = a.sprite;
     // From up on a tower it falls well below and beyond where he stands.
     const reach = a.up / SUN.z;
@@ -227,12 +253,15 @@ export class Renderer {
         mx = Math.floor((gx - gy) * TX - (a.x - a.y) * TX - cast.x);
         my = Math.floor((gx + gy) * TY - (a.x + a.y) * TY - cast.y);
       }
-      if (mx >= 0 && my >= 0 && mx < cast.w && my < cast.h && cast.bits[my * cast.w + mx]) idx[k] = dark[k];
+      if (mx >= 0 && my >= 0 && mx < cast.w && my < cast.h && cast.bits[my * cast.w + mx]) {
+        idx[k] = dark[k];
+        moon[k] = 0;
+      }
     }
   }
 
   /** Paints what an enemy sees on the ground, using the same ray fan the sight rules describe. */
-  private viewCone(v: Viewer, alert: boolean, game: Game): void {
+  private viewCone(v: Viewer, alert: boolean, ghost: boolean, game: Game): void {
     const { vw, vh, cam, depth, floor, mark } = this;
     const R = v.vision.range;
     const sx = isoX(v.x, v.y) - cam.x, sy = isoY(v.x, v.y) - cam.y, rx = R * Math.SQRT2 * TX, ry = R * Math.SQRT2 * TY;
@@ -240,7 +269,8 @@ export class Renderer {
     const fan = sightFan(v, game.solids);
     const x0 = Math.max(0, Math.floor(sx - rx)), x1 = Math.min(vw, Math.ceil(sx + rx));
     const y0 = Math.max(0, Math.floor(sy - ry)), y1 = Math.min(vh, Math.ceil(sy + ry));
-    const fill = alert ? MARK.alert : MARK.cone, line = alert ? MARK.alertEdge : MARK.edge;
+    const fill = alert ? MARK.alert : ghost ? MARK.ghost : MARK.cone;
+    const line = alert ? MARK.alertEdge : ghost ? MARK.ghostEdge : MARK.edge;
     const width = (FAN_RAYS - 1) * fan.step;
     const cos = Math.cos(v.facing), sin = Math.sin(v.facing), minCos = Math.cos(width / 2 + 0.02);
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
@@ -281,10 +311,11 @@ export class Renderer {
   private drawActor(a: Actor, hidden: boolean): void {
     const { vw, vh, depth, out, cam, world } = this;
     const s = a.sprite, base = a.x + a.y;
-    const table = hidden ? TINT.hidden : PLAIN;
+    if (a.solid <= 0) return;
+    const table = hidden ? this.tables.hidden : this.tables.people;
     // Sunlight is tested up his height, so he passes into shadow from the feet up.
     const sunlit: boolean[] = [];
-    for (let i = 0; i < 14; i++) sunlit.push(world.sun.lit(a.x, a.y, a.up + 0.1 + i * 0.2, 0.02));
+    for (let i = 0; i < 14; i++) sunlit.push((0.1 + i * 0.2 > this.sunLine || this.moonlight > 0.5) && world.sun.lit(a.x, a.y, a.up + 0.1 + i * 0.2, 0.02));
     for (let y = 0; y < s.h; y++) {
       const Y = a.sy + s.y + y;
       if (Y < 0 || Y >= vh) continue;
@@ -294,16 +325,19 @@ export class Renderer {
         const o = y * s.w + x;
         if (s.lit[o] === 255) continue;
         const k = Y * vw + X;
+        // Fading in or out, grain by grain, and a ghost has no feet.
+        const whole = a.ghost ? Math.min(a.solid, 0.92, s.z[o] * 1.5 - 0.1) : a.solid;
+        if (whole < 1 && bayer(x, y) >= whole) continue;
         // Arms and pack may reach over a wall he stands against, so his depth is kept shallow.
         const d = base + 0.3 + Math.max(-0.15, Math.min(0.3, s.depth[o]));
         if (d < depth[k]) {
           // Behind something: keep a flat, open-weave silhouette.
-          if (((X + cam.x + Y + cam.y) & 1) === 0) out[k] = PALETTE[a.who === 'man' ? C.teal : a.who === 'enemy' ? C.redDark : C.amber];
+          if (((X + cam.x + Y + cam.y) & 1) === 0) out[k] = PALETTE[a.who === 'man' ? C.teal : a.ghost ? C.ghost[2] : a.who === 'enemy' ? C.redDark : C.amber];
           continue;
         }
         depth[k] = d;
         const on = sunlit[Math.max(0, Math.min(13, Math.round(s.z[o] * 5)))];
-        out[k] = table[on ? s.lit[o] : s.shade[o]];
+        out[k] = a.ghost ? PALETTE[GHOSTLY[s.lit[o]]] : table[on ? s.lit[o] : s.shade[o]];
       }
     }
   }
@@ -318,7 +352,7 @@ export class Renderer {
       const X = Math.floor(isoX(x, y)) - cam.x, Y = Math.floor(isoY(x, y) - z * TZ) - cam.y;
       if (X < 0 || Y < 0 || X >= vw || Y >= vh) continue;
       const k = Y * vw + X;
-      if (depth[k] > x + y || depth[k] < -1e8 || !world.sun.lit(x, y, z)) continue;
+      if (z < this.sunLine || depth[k] > x + y || depth[k] < -1e8 || !world.sun.lit(x, y, z)) continue;
       out[k] = PALETTE[C.amber];
     }
   }
@@ -365,6 +399,7 @@ export class Renderer {
 
     // Suspicion over each enemy.
     s.enemies.forEach((e, i) => {
+      if (e.form === 'changing') return;
       const f = frame.enemies[i];
       const x = snap(isoX(f.x, f.y)) - cam.x, y = snap(isoY(f.x, f.y, e.z)) - cam.y - 52;
       const full = Math.round(e.suspicion * 13);
@@ -432,7 +467,7 @@ export class Renderer {
       if (kg > 0 && this.carriedFor < 6) {
         centre('TURNING TIPS THE LOAD.', 14, C.text);
         centre('LEAN INTO THE TURN: Q LEFT - E RIGHT', 25, C.text);
-      }
+      } else if (s.night >= 1 && this.darkFor < 5) centre('THE DEAD WALK THROUGH WALLS.', 14, C.ghost[4]);
       return;
     }
     const caught = s.phase === 'caught';

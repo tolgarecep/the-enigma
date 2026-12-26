@@ -1,6 +1,6 @@
 import { TUNING } from '../config.ts';
-import type { LevelDef, PatrolDef } from '../level.ts';
-import { angleDiff, GROUND_VISION, hasLine, inCone, SCOUT_VISION, type Vision } from './sight.ts';
+import type { LevelDef, PatrolDef, PatrolPoint } from '../level.ts';
+import { angleDiff, GHOST_VISION, GROUND_VISION, hasLine, inCone, SCOUT_VISION, type Vision } from './sight.ts';
 import { buildSolids, isFree, resolveCircle, type Solid } from './world.ts';
 
 const DEG = Math.PI / 180;
@@ -49,6 +49,10 @@ export interface Player {
 
 export interface Enemy {
   def: PatrolDef;
+  /** The route he is on now. */
+  route: PatrolPoint[];
+  /** Man, then fading between the two and seeing nothing, then ghost. */
+  form: 'man' | 'changing' | 'ghost';
   vision: Vision;
   /** Height he stands at: 0, or the top of his tower. */
   z: number;
@@ -77,6 +81,10 @@ export interface GameState {
   player: Player;
   enemies: Enemy[];
   items: Item[];
+  /** True from the moment the crate is first lifted. */
+  nightfall: boolean;
+  /** 0 in the last sunlight, 1 in full dark. */
+  night: number;
   /** Index of the enemy who caught him, or -1. */
   caughtBy: number;
 }
@@ -100,7 +108,7 @@ function turnToward(from: number, to: number, max: number): number {
 export function createEnemy(def: PatrolDef): Enemy {
   const first = def.route[0], next = def.route[1 % def.route.length];
   return {
-    def, x: first.x, y: first.y,
+    def, route: def.route, form: 'man', x: first.x, y: first.y,
     vision: def.scout ? SCOUT_VISION : GROUND_VISION,
     z: def.scout ? TUNING.scout.towerHeight : 0,
     facing: first.look ? first.look[0].angle * DEG : Math.atan2(next.y - first.y, next.x - first.x),
@@ -112,9 +120,10 @@ export function createEnemy(def: PatrolDef): Enemy {
 
 /** Walks the route: go to the stop, look each way in turn, move on. */
 export function stepPatrol(e: Enemy, dt: number): void {
-  const { walkSpeed, turnRate } = TUNING.enemy;
+  const { turnRate } = TUNING.enemy;
+  const walkSpeed = e.form === 'ghost' ? TUNING.ghost.speed : TUNING.enemy.walkSpeed;
   const { lookTurnRate } = e.def.scout ? TUNING.scout : TUNING.enemy;
-  const stop = e.def.route[e.target];
+  const stop = e.route[e.target];
   const dx = stop.x - e.x, dy = stop.y - e.y;
   const dist = Math.hypot(dx, dy);
   e.speed = 0;
@@ -148,7 +157,25 @@ export function stepPatrol(e: Enemy, dt: number): void {
       return;
     }
   }
-  e.target = (e.target + 1) % e.def.route.length;
+  e.target = (e.target + 1) % e.route.length;
+}
+
+/** Advances dusk by one step and changes whoever is due to change. Returns the new darkness. */
+export function stepNight(night: number, enemies: Enemy[], dt: number): number {
+  const next = Math.min(1, night + dt / TUNING.night.duskTime);
+  for (const e of enemies) {
+    if (!e.def.ghostRoute || e.form === 'ghost') continue;
+    e.form = 'changing';
+    e.speed = 0;
+    e.suspicion = 0;
+    e.sees = false;
+    if (next < 1) continue;
+    e.form = 'ghost';
+    e.vision = GHOST_VISION;
+    e.route = e.def.ghostRoute;
+    e.target = e.lookIndex = 0;
+  }
+  return next;
 }
 
 export class Game {
@@ -165,7 +192,7 @@ export class Game {
   private fresh(): GameState {
     const { start } = this.level;
     return {
-      phase: 'playing', time: 0, phaseTime: 0, caughtBy: -1,
+      phase: 'playing', time: 0, phaseTime: 0, caughtBy: -1, nightfall: false, night: 0,
       player: {
         x: start.x, y: start.y, vx: 0, vy: 0, facing: start.facing * DEG,
         crouched: false, walked: 0, speed: 0, lifting: 0, tip: 0, stumbling: 0, cover: 'hidden',
@@ -200,6 +227,7 @@ export class Game {
       return;
     }
     s.time += dt;
+    if (s.nightfall && s.night < 1) s.night = stepNight(s.night, s.enemies, dt);
     this.stepPlayer(c, dt);
     this.stepEnemies(dt);
     if (s.phase !== 'playing') return;
@@ -221,6 +249,7 @@ export class Game {
     const item = c.use ? this.itemInReach() : null;
     if (item) {
       item.carried = true;
+      this.state.nightfall = true;
       p.lifting = T.liftTime;
       p.facing = Math.atan2(item.y - p.y, item.x - p.x);
     }
@@ -310,6 +339,7 @@ export class Game {
     const height = isLow(p) ? TUNING.player.crouchHeight : TUNING.player.standHeight;
     let exposed = false, seen = false;
     s.enemies.forEach((e, index) => {
+      if (e.form === 'changing') return;
       const dist = Math.hypot(p.x - e.x, p.y - e.y);
       const { range } = e.vision;
       const line = dist <= range && hasLine(e, p.x, p.y, height, this.solids);

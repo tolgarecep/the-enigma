@@ -18,6 +18,9 @@ export class Backdrop {
   private readonly horizon: number;
   private readonly pad = 90;
   private readonly sunX: number;
+  /** The same sky after dark. */
+  private nightSky!: Uint8Array;
+  private night = 0;
 
   constructor(vw: number, vh: number, travel: number) {
     this.horizon = Math.round(vh * 0.47) + this.pad;
@@ -37,7 +40,8 @@ export class Backdrop {
   }
 
   /** Camera position relative to its leftmost point, and to the level's middle row. */
-  aim(camX: number, camY: number): void {
+  aim(camX: number, camY: number, night: number): void {
+    this.night = night;
     for (const l of this.layers) {
       l.dx = Math.max(0, Math.round(camX * l.fx));
       l.dy = this.pad + Math.round(camY * l.fy);
@@ -45,29 +49,55 @@ export class Backdrop {
   }
 
   sample(x: number, y: number): number {
-    for (const l of this.layers) {
+    const { layers } = this, last = layers.length - 1;
+    for (let i = 0; i <= last; i++) {
+      const l = layers[i];
       const yy = Math.max(0, Math.min(l.h - 1, y + l.dy)), xx = Math.min(l.w - 1, x + l.dx);
+      if (i === last) return this.skyAt(l, xx, yy);
       const c = l.px[yy * l.w + xx];
       if (c !== EMPTY) return c;
     }
     return C.ink;
   }
 
+  /** The sun, which sinks behind the city as night comes, over a sky that turns grain by grain. */
+  private skyAt(l: Layer, x: number, y: number): number {
+    const { night, horizon: H } = this;
+    if (night < 1 && y < H + 6) {
+      const sunY = H - 38 + Math.round(night * 84), dx = x - this.sunX, dy = y - sunY;
+      if (dx * dx + dy * dy < 22.5 * 22.5) return dy > 5 && dy % 5 === 0 ? C.sky[C.sky.length - 2] : C.sun;
+    }
+    return (night > 0 && bayer(x, y) < night ? this.nightSky : l.px)[y * l.w + x];
+  }
+
   private sky(l: Layer, sunX: number): void {
     const H = this.horizon, sunY = H - 38, n = C.sky.length - 1;
     for (let y = 0; y < l.h; y++) for (let x = 0; x < l.w; x++) {
       const d = Math.hypot(x - sunX, (y - sunY) * 1.25);
-      if (Math.hypot(x - sunX, y - sunY) < 22.5) {
-        // A few bars of haze cross the disc.
-        const bar = y > sunY + 5 && (y - sunY) % 5 === 0;
-        l.px[y * l.w + x] = bar ? C.sky[n - 1] : C.sun;
-        continue;
-      }
       let t = Math.pow(Math.max(0, Math.min(1, y / H)), 1.7) * 0.82;
       t += Math.max(0, 1 - d / 190) * 0.3 + Math.max(0, 1 - d / 46) * 0.12;
       if (y > H) t = 0.8 - (y - H) * 0.012;
       const v = Math.max(0, Math.min(1, t)) * n;
       l.px[y * l.w + x] = C.sky[Math.min(n, Math.floor(v + bayer(x, y)))];
+    }
+
+    const m = C.night.length - 1;
+    this.nightSky = new Uint8Array(l.w * l.h);
+    for (let y = 0; y < l.h; y++) for (let x = 0; x < l.w; x++) {
+      // A last ember stays low where the sun went.
+      const glow = Math.max(0, 1 - Math.hypot((x - sunX) / 2.4, y - H) / 80) * 0.45;
+      const t = y > H ? 0.55 : Math.pow(Math.max(0, y / H), 3) * 0.6 + glow;
+      let c = C.night[Math.min(m, Math.floor(Math.min(1, t) * m + bayer(x, y)))];
+      const h = hash(x, y, 221);
+      if (y < H - 24 && h < 0.0042) c = h < 0.0013 ? C.star : C.starDim;
+      // The moon, a few days past full, standing where the sun went down.
+      const mx = x - sunX - 14, my = y - (H - 84);
+      if (mx * mx + my * my < 10.5 * 10.5) {
+        const dark = (mx + 13) ** 2 + (my + 3) ** 2 > 21.5 * 21.5;
+        const sea = noise(x / 4, y / 4, 222) > 0.62;
+        c = dark ? C.starDim : sea ? C.moonSea : C.star;
+      }
+      this.nightSky[y * l.w + x] = c;
     }
   }
 

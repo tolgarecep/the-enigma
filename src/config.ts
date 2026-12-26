@@ -81,6 +81,19 @@ export const TUNING = {
     viewAngle: 46,
   },
 
+  /** What lifting the crate sets off: the sun goes down and some of the scavengers change. */
+  night: {
+    /** Seconds from the last sunlight to full dark. Those who change are gone for that long. */
+    duskTime: 6,
+  },
+
+  /** Ghosts drift through walls, but walls still block their sight. */
+  ghost: {
+    speed: 1.25,
+    viewDistance: 5,
+    viewAngle: 76,
+  },
+
   suspicion: {
     /** Seconds in view until caught, at touching distance and at the far end of the cone. */
     fillTimeNear: 0.35,
