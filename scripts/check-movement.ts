@@ -1,4 +1,5 @@
 /** Collision, wall sliding, load and camera, checked against the real simulation. Optional argument: random seed. */
+import { isFree } from '../src/sim/world.ts';
 import { TUNING } from '../src/config.ts';
 import { LEVEL } from '../src/level.ts';
 import { Camera } from '../src/camera.ts';
@@ -132,5 +133,39 @@ check(loadFactor(34) > loadFactor(68), 'more weight, less speed');
   check(l.fell && r.fell && turn(left, 'away').fell, 'left alone, or leaning the wrong way, he stumbles');
   check(!turn(left, 'into').fell && !turn(right, 'into').fell, 'leaning into the turn holds him up');
   check(!turn(left, 'none', false).fell, 'without a load there is nothing to balance');
+}
+// Losing his balance throws the crate aside, always somewhere he can walk to and lift it again.
+{
+  let drops = 0, bad = 0, near = 9, far = 0, side = 0;
+  for (let n = 0; n < 1500; n++) {
+    g.reset();
+    const p = g.state.player, crate = g.state.items[0];
+    p.x = 1 + rnd() * (LEVEL.width - 2);
+    p.y = 1 + rnd() * (LEVEL.height - 2);
+    const { exit } = LEVEL;
+    // Carrying it into the exit ends the run, so there is nothing to drop there.
+    if (p.x < exit.x1 + 0.5 && p.y > exit.y0 - 0.5 && p.y < exit.y1 + 0.5) continue;
+    if (!isFree(p.x, p.y, R, g.solids, LEVEL)) continue;
+    crate.carried = true;
+    // Lean one way until he goes over.
+    const right = rnd() < 0.5;
+    p.facing = rnd() * 6.28;
+    for (let i = 0; i < 200 && crate.carried; i++) g.step({ ...none, leanRight: right, leanLeft: !right }, DT);
+    const d = Math.hypot(crate.x - p.x, crate.y - p.y);
+    drops++;
+    near = Math.min(near, d);
+    far = Math.max(far, d);
+    if ((-Math.sin(p.facing) * (crate.x - p.x) + Math.cos(p.facing) * (crate.y - p.y) > 0) === right) side++;
+    g.step({ ...none, use: true }, DT);
+    const early = crate.carried;
+    // Get up, walk straight to it, lift it.
+    for (let i = 0; i < 260 && !crate.carried; i++) {
+      const dx = crate.x - p.x, dy = crate.y - p.y, o = Math.round(Math.atan2(dx + dy, dx - dy) / (Math.PI / 4));
+      const go = Math.hypot(dx, dy) > 0.9;
+      g.step({ ...none, right: go && Math.abs(o) <= 1, left: go && Math.abs(o) >= 3, down: go && o >= 1 && o <= 3, up: go && o <= -1 && o >= -3, use: !go }, DT);
+    }
+    if (crate.air > 0 || early || !crate.carried) bad++;
+  }
+  check(drops > 500 && bad === 0, `a dropped crate can always be fetched (${drops} drops, ${bad} lost; lands ${near.toFixed(1)} to ${far.toFixed(1)} tiles away, ${Math.round((100 * side) / drops)}% on the side he fell)`);
 }
 process.exit(failed ? 1 : 0);

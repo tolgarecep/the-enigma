@@ -1,7 +1,7 @@
 import { TUNING } from '../config.ts';
 import type { LevelDef, PatrolDef } from '../level.ts';
 import { angleDiff, GROUND_VISION, hasLine, inCone, SCOUT_VISION, type Vision } from './sight.ts';
-import { buildSolids, resolveCircle, type Solid } from './world.ts';
+import { buildSolids, isFree, resolveCircle, type Solid } from './world.ts';
 
 const DEG = Math.PI / 180;
 
@@ -21,6 +21,10 @@ export interface Item {
   x: number;
   y: number;
   carried: boolean;
+  /** Seconds left in the air after being dropped, and where it was let go. */
+  air: number;
+  fromX: number;
+  fromY: number;
 }
 
 export type Cover = 'hidden' | 'exposed' | 'seen';
@@ -168,7 +172,7 @@ export class Game {
       },
       enemies: this.level.patrols.map(createEnemy),
       items: this.level.items.map((i) => ({
-        type: i.type, x: i.x, y: i.y, carried: false, weight: TUNING.items[i.type].weight,
+        type: i.type, x: i.x, y: i.y, carried: false, air: 0, fromX: i.x, fromY: i.y, weight: TUNING.items[i.type].weight,
       })),
     };
   }
@@ -180,9 +184,9 @@ export class Game {
   /** The item he could pick up right now, if any. */
   itemInReach(): Item | null {
     const { player, items } = this.state;
-    if (player.lifting > 0) return null;
+    if (player.lifting > 0 || player.stumbling > 0) return null;
     for (const i of items) {
-      if (!i.carried && Math.hypot(i.x - player.x, i.y - player.y) <= TUNING.player.reach) return i;
+      if (!i.carried && i.air <= 0 && Math.hypot(i.x - player.x, i.y - player.y) <= TUNING.player.reach) return i;
     }
     return null;
   }
@@ -222,6 +226,7 @@ export class Game {
     }
     p.lifting = Math.max(0, p.lifting - dt);
     p.stumbling = Math.max(0, p.stumbling - dt);
+    for (const i of this.state.items) i.air = Math.max(0, i.air - dt);
     p.crouched = c.crouch;
 
     // Screen axes in world space: right is (+x, -y), down is (+x, +y).
@@ -272,9 +277,29 @@ export class Game {
     if (size <= B.steadyZone || pace < 0.05) p.tip -= Math.sign(p.tip) * Math.min(size, B.settleRate * dt);
     else p.tip += p.tip * B.growth * load * Math.min(1, pace) * dt;
     if (Math.abs(p.tip) >= 1) {
+      this.dropLoad(Math.sign(p.tip));
       p.tip = 0;
       p.stumbling = B.stumbleTime;
       p.vx = p.vy = 0;
+    }
+  }
+
+  /** Throws everything he carries off to one side (1 is his right), to somewhere he can walk to. */
+  private dropLoad(side: number): void {
+    const { throwDistance, throwTime } = TUNING.balance, { player: p, items } = this.state;
+    let best = { x: p.x, y: p.y, d: -1 };
+    // Slightly ahead on the side he falls to. If something is in the way there, the next best way.
+    for (const turn of [70, 100, 40, 130, 10, 160, -30, -70, -110, -150]) {
+      const a = p.facing + side * turn * DEG;
+      let d = 0;
+      // Room for the man himself all the way, so it can never land out of his reach.
+      while (d < throwDistance && isFree(p.x + Math.cos(a) * (d + 0.05), p.y + Math.sin(a) * (d + 0.05), TUNING.player.radius, this.solids, this.level)) d += 0.05;
+      if (d > best.d + 0.01) best = { x: p.x + Math.cos(a) * d, y: p.y + Math.sin(a) * d, d };
+      if (d >= throwDistance * 0.7) break;
+    }
+    for (const i of items) {
+      if (!i.carried) continue;
+      Object.assign(i, { carried: false, air: throwTime, fromX: p.x, fromY: p.y, x: best.x, y: best.y });
     }
   }
 

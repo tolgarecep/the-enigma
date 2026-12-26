@@ -50,6 +50,9 @@ export const TUNING = {
     leanRate: 1.6,
     /** Seconds lost on one knee when he goes over. */
     stumbleTime: 1,
+    /** How far the load is thrown to the side he falls, in tiles, and its seconds in the air. */
+    throwDistance: 1.8,
+    throwTime: 0.4,
   },
 
   items: {
