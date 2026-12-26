@@ -1,0 +1,74 @@
+/**
+ * Every tuning value lives here. World units: 1 unit = 1 floor tile (roughly 0.9 m).
+ * Times are seconds, speeds are units per second, weights are kilograms, angles are degrees.
+ */
+export const TUNING = {
+  player: {
+    walkSpeed: 3.0,
+    crouchSpeed: 1.55,
+    /** Seconds from standstill to full speed, and from full speed to standstill, with no load. */
+    accelTime: 0.2,
+    stopTime: 0.13,
+    radius: 0.33,
+    /** Height an enemy has to be able to see. Crouched, this must be lower than low cover. */
+    standHeight: 1.6,
+    crouchHeight: 0.8,
+    /** Reach for picking things up, and how long the lift takes. */
+    reach: 1.15,
+    liftTime: 0.55,
+  },
+
+  weight: {
+    /**
+     * Speed multiplier = 1 / (1 + total carried kg / halfSpeedLoad).
+     * At halfSpeedLoad kilograms he moves at half speed. Any number of items can add up.
+     */
+    halfSpeedLoad: 60,
+    /** He never gets slower than this fraction of normal speed. */
+    minFactor: 0.3,
+    /** Kilograms that fill the load bar in the HUD. */
+    hudFull: 60,
+  },
+
+  items: {
+    crate: { name: 'SUPPLY CRATE', weight: 34 },
+  },
+
+  enemy: {
+    walkSpeed: 1.15,
+    /** Degrees per second while walking a route, and while glancing around at a stop. */
+    turnRate: 150,
+    lookTurnRate: 75,
+    /** Degrees per second while following something he has noticed. */
+    trackTurnRate: 60,
+    eyeHeight: 1.65,
+    viewDistance: 6.5,
+    /** Full width of the view cone. */
+    viewAngle: 64,
+  },
+
+  suspicion: {
+    /** Seconds in view until caught, at touching distance and at the far end of the cone. */
+    fillTimeNear: 0.35,
+    fillTimeFar: 1.7,
+    /** Seconds for a full meter to drain once line of sight is broken. */
+    drainTime: 2.2,
+    /** Above this he stops walking and turns toward what he saw. */
+    noticeAt: 0.12,
+  },
+
+  camera: {
+    /** Screen pixels (internal resolution) of look-ahead at full walking speed. */
+    lookAhead: { x: 46, y: 26 },
+    /** Seconds the camera takes to settle. Higher is lazier. */
+    smoothTime: 0.42,
+    /** Screen pixels visible past the outermost edge of the level. */
+    margin: 44,
+  },
+
+  /** Internal resolution aimed for. The window picks the nearest whole-number pixel scale. */
+  view: { width: 480, height: 270 },
+
+  /** Simulation steps per second. */
+  tickRate: 60,
+} as const;

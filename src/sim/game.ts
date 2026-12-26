@@ -1,0 +1,276 @@
+import { TUNING } from '../config.ts';
+import type { LevelDef, PatrolDef } from '../level.ts';
+import { angleDiff, hasLine, inCone } from './sight.ts';
+import { buildSolids, resolveCircle, type Solid } from './world.ts';
+
+const DEG = Math.PI / 180;
+
+/** Buttons as the simulation sees them. Directions are screen-relative. */
+export interface Controls {
+  up: boolean; down: boolean; left: boolean; right: boolean;
+  crouch: boolean;
+  /** True only on the step the button went down. */
+  use: boolean;
+}
+
+export interface Item {
+  type: keyof typeof TUNING.items;
+  weight: number;
+  x: number;
+  y: number;
+  carried: boolean;
+}
+
+export type Cover = 'hidden' | 'exposed' | 'seen';
+
+export interface Player {
+  x: number; y: number;
+  vx: number; vy: number;
+  facing: number;
+  crouched: boolean;
+  /** Distance walked, which drives the walk cycle so the feet never slide. */
+  walked: number;
+  /** Speed actually achieved after collisions. */
+  speed: number;
+  /** Seconds left of the lift, or 0. */
+  lifting: number;
+  cover: Cover;
+}
+
+export interface Enemy {
+  def: PatrolDef;
+  x: number; y: number;
+  facing: number;
+  walked: number;
+  speed: number;
+  /** Route stop he is walking to, or paused at. */
+  target: number;
+  lookIndex: number;
+  lookLeft: number;
+  suspicion: number;
+  sees: boolean;
+}
+
+export type Phase = 'playing' | 'caught' | 'finished';
+
+export interface GameState {
+  phase: Phase;
+  time: number;
+  /** Seconds since the phase last changed. */
+  phaseTime: number;
+  player: Player;
+  enemies: Enemy[];
+  items: Item[];
+  /** Index of the enemy who caught him, or -1. */
+  caughtBy: number;
+}
+
+export function carriedWeight(items: Item[]): number {
+  let kg = 0;
+  for (const i of items) if (i.carried) kg += i.weight;
+  return kg;
+}
+
+/** Movement multiplier for a total load in kilograms. */
+export function loadFactor(kg: number): number {
+  return Math.max(TUNING.weight.minFactor, 1 / (1 + kg / TUNING.weight.halfSpeedLoad));
+}
+
+function turnToward(from: number, to: number, max: number): number {
+  const d = angleDiff(from, to);
+  return Math.abs(d) <= max ? to : from + Math.sign(d) * max;
+}
+
+export function createEnemy(def: PatrolDef): Enemy {
+  const first = def.route[0], next = def.route[1 % def.route.length];
+  return {
+    def, x: first.x, y: first.y,
+    facing: first.look ? first.look[0].angle * DEG : Math.atan2(next.y - first.y, next.x - first.x),
+    walked: 0, speed: 0, target: 0,
+    lookIndex: 0, lookLeft: first.look ? first.look[0].hold : 0,
+    suspicion: 0, sees: false,
+  };
+}
+
+/** Walks the route: go to the stop, look each way in turn, move on. */
+export function stepPatrol(e: Enemy, dt: number): void {
+  const { walkSpeed, turnRate, lookTurnRate } = TUNING.enemy;
+  const stop = e.def.route[e.target];
+  const dx = stop.x - e.x, dy = stop.y - e.y;
+  const dist = Math.hypot(dx, dy);
+  e.speed = 0;
+  if (dist > 1e-6) {
+    const want = Math.atan2(dy, dx);
+    e.facing = turnToward(e.facing, want, turnRate * DEG * dt);
+    // Turn on the spot first, then set off.
+    if (Math.abs(angleDiff(e.facing, want)) > 25 * DEG) return;
+    const move = Math.min(dist, walkSpeed * dt);
+    e.x += (dx / dist) * move;
+    e.y += (dy / dist) * move;
+    e.walked += move;
+    e.speed = move / dt;
+    if (move === dist) {
+      e.x = stop.x;
+      e.y = stop.y;
+      e.lookIndex = 0;
+      e.lookLeft = stop.look ? stop.look[0].hold : 0;
+    }
+    return;
+  }
+  const look = stop.look?.[e.lookIndex];
+  if (look) {
+    e.facing = turnToward(e.facing, look.angle * DEG, lookTurnRate * DEG * dt);
+    if (Math.abs(angleDiff(e.facing, look.angle * DEG)) < 1e-6) e.lookLeft -= dt;
+    if (e.lookLeft > 0) return;
+    e.lookIndex++;
+    const next = stop.look?.[e.lookIndex];
+    if (next) {
+      e.lookLeft = next.hold;
+      return;
+    }
+  }
+  e.target = (e.target + 1) % e.def.route.length;
+}
+
+export class Game {
+  readonly level: LevelDef;
+  readonly solids: Solid[];
+  state: GameState;
+
+  constructor(level: LevelDef) {
+    this.level = level;
+    this.solids = buildSolids(level);
+    this.state = this.fresh();
+  }
+
+  private fresh(): GameState {
+    const { start } = this.level;
+    return {
+      phase: 'playing', time: 0, phaseTime: 0, caughtBy: -1,
+      player: {
+        x: start.x, y: start.y, vx: 0, vy: 0, facing: start.facing * DEG,
+        crouched: false, walked: 0, speed: 0, lifting: 0, cover: 'hidden',
+      },
+      enemies: this.level.patrols.map(createEnemy),
+      items: this.level.items.map((i) => ({
+        type: i.type, x: i.x, y: i.y, carried: false, weight: TUNING.items[i.type].weight,
+      })),
+    };
+  }
+
+  reset(): void {
+    this.state = this.fresh();
+  }
+
+  /** The item he could pick up right now, if any. */
+  itemInReach(): Item | null {
+    const { player, items } = this.state;
+    if (player.lifting > 0) return null;
+    for (const i of items) {
+      if (!i.carried && Math.hypot(i.x - player.x, i.y - player.y) <= TUNING.player.reach) return i;
+    }
+    return null;
+  }
+
+  step(c: Controls, dt: number): void {
+    const s = this.state;
+    s.phaseTime += dt;
+    if (s.phase !== 'playing') {
+      s.player.speed = 0;
+      for (const e of s.enemies) e.speed = 0;
+      return;
+    }
+    s.time += dt;
+    this.stepPlayer(c, dt);
+    this.stepEnemies(dt);
+    if (s.phase !== 'playing') return;
+    const { exit } = this.level, p = s.player;
+    if (s.items.every((i) => i.carried) && p.lifting <= 0 &&
+      p.x > exit.x0 && p.x < exit.x1 && p.y > exit.y0 && p.y < exit.y1) {
+      s.phase = 'finished';
+      s.phaseTime = 0;
+    }
+  }
+
+  private stepPlayer(c: Controls, dt: number): void {
+    const T = TUNING.player;
+    const p = this.state.player;
+    const factor = loadFactor(carriedWeight(this.state.items));
+
+    const item = c.use ? this.itemInReach() : null;
+    if (item) {
+      item.carried = true;
+      p.lifting = T.liftTime;
+      p.facing = Math.atan2(item.y - p.y, item.x - p.x);
+    }
+    p.lifting = Math.max(0, p.lifting - dt);
+    p.crouched = c.crouch;
+
+    // Screen axes in world space: right is (+x, -y), down is (+x, +y).
+    const sx = Number(c.right) - Number(c.left), sy = Number(c.down) - Number(c.up);
+    let wx = sx + sy, wy = sy - sx;
+    const len = Math.hypot(wx, wy);
+    const moving = len > 0 && p.lifting <= 0;
+    const top = (p.crouched ? T.crouchSpeed : T.walkSpeed) * factor;
+    if (moving) {
+      wx = (wx / len) * top;
+      wy = (wy / len) * top;
+      p.facing = turnToward(p.facing, Math.atan2(wy, wx), 900 * DEG * dt);
+    } else {
+      wx = wy = 0;
+    }
+    // Velocity closes on the target at a fixed rate. A load makes starting and stopping slower too.
+    const rate = ((T.walkSpeed * factor) / (moving ? T.accelTime : T.stopTime)) * factor;
+    const dvx = wx - p.vx, dvy = wy - p.vy, dv = Math.hypot(dvx, dvy);
+    const k = dv > 0 ? Math.min(1, (rate * dt) / dv) : 0;
+    p.vx += dvx * k;
+    p.vy += dvy * k;
+
+    const ox = p.x, oy = p.y;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    resolveCircle(p, T.radius, this.solids, this.level);
+    const mx = p.x - ox, my = p.y - oy;
+    const moved = Math.hypot(mx, my);
+    p.speed = moved / dt;
+    p.walked += moved;
+    // Lose whatever speed went into the wall, keep what slid along it.
+    p.vx = mx / dt;
+    p.vy = my / dt;
+  }
+
+  private stepEnemies(dt: number): void {
+    const s = this.state, p = s.player;
+    const { viewDistance, trackTurnRate } = TUNING.enemy;
+    const S = TUNING.suspicion;
+    const height = p.crouched || p.lifting > 0 ? TUNING.player.crouchHeight : TUNING.player.standHeight;
+    let exposed = false, seen = false;
+    s.enemies.forEach((e, index) => {
+      const dist = Math.hypot(p.x - e.x, p.y - e.y);
+      const line = dist <= viewDistance && hasLine(e, p.x, p.y, height, this.solids);
+      e.sees = line && inCone(e, p.x, p.y);
+      exposed ||= line;
+      seen ||= e.sees;
+      if (e.sees) {
+        const far = Math.min(1, dist / viewDistance);
+        e.suspicion += dt / (S.fillTimeNear + (S.fillTimeFar - S.fillTimeNear) * far);
+      } else {
+        e.suspicion = Math.max(0, e.suspicion - dt / S.drainTime);
+      }
+      if (e.suspicion >= S.noticeAt) {
+        e.speed = 0;
+        if (e.sees) e.facing = turnToward(e.facing, Math.atan2(p.y - e.y, p.x - e.x), trackTurnRate * DEG * dt);
+      } else {
+        stepPatrol(e, dt);
+      }
+      if (e.suspicion >= 1 && s.phase === 'playing') {
+        e.suspicion = 1;
+        s.phase = 'caught';
+        s.phaseTime = 0;
+        s.caughtBy = index;
+        p.vx = p.vy = 0;
+      }
+    });
+    p.cover = seen ? 'seen' : exposed ? 'exposed' : 'hidden';
+  }
+}
