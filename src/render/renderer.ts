@@ -1,0 +1,411 @@
+import type { Camera } from '../camera.ts';
+import { TUNING } from '../config.ts';
+import { carriedWeight, type Game } from '../sim/game.ts';
+import { FAN_RAYS, sightFan } from '../sim/sight.ts';
+import { Backdrop } from './backdrop.ts';
+import { crateSprite, figureSprite, IDLE_FRAMES, strideLength, WALK_FRAMES, type Look, type Sprite } from './figure.ts';
+import { GLYPHS, textWidth } from './font.ts';
+import { bayer, hash, isoX, isoY, snap, SUN, TX, TY, TZ } from './iso.ts';
+import { C, PALETTE, PLAIN, TINT } from './palette.ts';
+import type { WorldArt } from './worldArt.ts';
+
+/** Where one person is to be drawn: positions already interpolated between simulation steps. */
+export interface Pose { x: number; y: number; walked: number }
+export interface Frame { man: Pose; enemies: Pose[] }
+
+interface Actor {
+  sprite: Sprite;
+  x: number; y: number;
+  sx: number; sy: number;
+  who: 'man' | 'enemy' | 'crate';
+}
+
+/** Turns distance walked into a walk frame, surviving changes of stride. */
+class Gait {
+  private phase = 0;
+  private last = 0;
+  frame(walked: number, stride: number): number {
+    if (walked < this.last) this.last = walked;
+    this.phase = (this.phase + (walked - this.last) / stride) % 1;
+    this.last = walked;
+    return Math.floor(this.phase * WALK_FRAMES) % WALK_FRAMES;
+  }
+}
+
+const MARK = { none: 0, cone: 1, edge: 2, alert: 3, alertEdge: 4, exit: 5 };
+const MARK_TABLE = [PLAIN, TINT.cone, TINT.coneEdge, TINT.coneAlert, TINT.coneAlertEdge, TINT.exit];
+
+export class Renderer {
+  vw = 0;
+  vh = 0;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly world: WorldArt;
+  private readonly cam: Camera;
+  private image!: ImageData;
+  private out!: Uint32Array;
+  // The frame before it becomes colour.
+  private idx!: Uint8Array;
+  private dark!: Uint8Array;
+  private mark!: Uint8Array;
+  private floor!: Uint8Array;
+  private depth!: Float32Array;
+  private z!: Float32Array;
+  private backdrop!: Backdrop;
+  private readonly crate = crateSprite();
+  private gaits: Gait[] = [];
+  private window = 0;
+  private lastTime = 0;
+
+  constructor(canvas: HTMLCanvasElement, world: WorldArt, cam: Camera) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d', { alpha: false })!;
+    this.world = world;
+    this.cam = cam;
+    this.resize();
+    addEventListener('resize', () => this.resize());
+  }
+
+  /** Whole-number pixel scale, then as many of those pixels as cover the window. */
+  private resize(): void {
+    const dpr = devicePixelRatio || 1;
+    const dw = Math.max(1, Math.round(innerWidth * dpr)), dh = Math.max(1, Math.round(innerHeight * dpr));
+    const scale = Math.max(1, Math.round(Math.min(dw / TUNING.view.width, dh / TUNING.view.height)));
+    const vw = Math.ceil(dw / scale), vh = Math.ceil(dh / scale);
+    this.canvas.style.width = `${(vw * scale) / dpr}px`;
+    this.canvas.style.height = `${(vh * scale) / dpr}px`;
+    if (vw === this.vw && vh === this.vh) return;
+    this.vw = this.canvas.width = vw;
+    this.vh = this.canvas.height = vh;
+    this.image = this.ctx.createImageData(vw, vh);
+    this.out = new Uint32Array(this.image.data.buffer);
+    const n = vw * vh;
+    this.idx = new Uint8Array(n);
+    this.dark = new Uint8Array(n);
+    this.mark = new Uint8Array(n);
+    this.floor = new Uint8Array(n);
+    this.depth = new Float32Array(n);
+    this.z = new Float32Array(n);
+    this.backdrop = new Backdrop(vw, vh, this.cam.travel(vw));
+  }
+
+  /** Forget walk cycles and the see-through window. */
+  reset(): void {
+    this.gaits = [];
+    this.window = 0;
+  }
+
+  draw(game: Game, frame: Frame, now: number): void {
+    const { cam, out } = this;
+    const s = game.state, p = s.player;
+    const dt = Math.min(0.1, now - this.lastTime);
+    this.lastTime = now;
+
+    const loaded = s.items.some((i) => i.carried);
+    const actors: Actor[] = [];
+    const add = (sprite: Sprite, x: number, y: number, who: Actor['who']) => {
+      actors.push({ sprite, x, y, who, sx: snap(isoX(x, y)) - cam.x, sy: snap(isoY(x, y)) - cam.y });
+    };
+    const figure = (look: Look, facing: number, speed: number, pose: Pose, n: number, who: Actor['who']) => {
+      const gait = (this.gaits[n] ??= new Gait());
+      const f = gait.frame(pose.walked, strideLength(look));
+      const moving = speed > 0.12;
+      add(figureSprite(look, facing, moving, moving ? f : Math.floor(now * 2.2 + n * 1.3) % IDLE_FRAMES), pose.x, pose.y, who);
+    };
+    figure({ kind: 'man', crouched: p.crouched || p.lifting > 0, loaded: loaded && p.lifting < TUNING.player.liftTime * 0.45 },
+      p.facing, p.speed, frame.man, 0, 'man');
+    s.enemies.forEach((e, i) => figure({ kind: e.def.outfit, crouched: false, loaded: false }, e.facing, e.speed, frame.enemies[i], i + 1, 'enemy'));
+    const man = actors[0];
+    const lifting = p.lifting >= TUNING.player.liftTime * 0.45;
+    for (const i of s.items) if (!i.carried || lifting) add(this.crate, i.x, i.y, 'crate');
+
+    this.updateWindow(man, dt);
+    this.drawWorld(man);
+    for (const a of actors) this.castShadow(a);
+    s.enemies.forEach((e, i) => this.viewCone({ x: frame.enemies[i].x, y: frame.enemies[i].y, facing: e.facing }, e.suspicion > 0, game));
+    this.exitMark(game, loaded, now);
+
+    const over = s.phase !== 'playing';
+    for (let k = 0; k < out.length; k++) out[k] = MARK_TABLE[this.mark[k]][this.idx[k]];
+    if (over) for (let k = 0; k < out.length; k++) out[k] = TINT.fade[this.idx[k]];
+
+    actors.sort((a, b) => a.x + a.y - b.x - b.y);
+    for (const a of actors) this.drawActor(a, a.who === 'man' && p.cover === 'hidden' && this.threatened(game) && !over);
+    this.dust(now);
+    this.interface(game, actors, man, frame, now);
+    this.ctx.putImageData(this.image, 0, 0);
+  }
+
+  /** Is anyone near enough for hiding to matter? */
+  private threatened(game: Game): boolean {
+    const { player, enemies } = game.state;
+    return enemies.some((e) => Math.hypot(e.x - player.x, e.y - player.y) < TUNING.enemy.viewDistance * 1.35);
+  }
+
+  /** Opens a window through tall things when they cover him, closes it when they no longer do. */
+  private updateWindow(man: Actor, dt: number): void {
+    const { world, cam } = this;
+    const { sprite: sp } = man, L = world.full, d0 = man.x + man.y;
+    let covered = 0, total = 0;
+    for (let y = 0; y < sp.h; y += 2) for (let x = 0; x < sp.w; x += 2) {
+      if (sp.lit[y * sp.w + x] === 255) continue;
+      total++;
+      const wx = man.sx + cam.x + sp.x + x - world.ox, wy = man.sy + cam.y + sp.y + y - world.oy;
+      if (wx < 0 || wy < 0 || wx >= world.w || wy >= world.h) continue;
+      const k = wy * world.w + wx;
+      if (L.depth[k] > d0 + 0.6 && world.cut.depth[k] < L.depth[k] - 0.05) covered++;
+    }
+    const target = covered > total * 0.12 ? 50 : 0;
+    this.window += Math.max(-260 * dt, Math.min(260 * dt, target - this.window));
+  }
+
+  private drawWorld(man: Actor): void {
+    const { world, cam, vw, vh, idx, dark, depth, z, floor, backdrop } = this;
+    const { full, cut } = world;
+    backdrop.aim(cam.x - cam.minX, cam.y + vh / 2 - cam.midY);
+    this.mark.fill(0);
+    const R = this.window, front = man.x + man.y + 0.35, cx = man.sx, cy = man.sy - 16;
+    for (let y = 0; y < vh; y++) {
+      const wy = y + cam.y - world.oy;
+      for (let x = 0; x < vw; x++) {
+        const o = y * vw + x, wx = x + cam.x - world.ox;
+        const k = wx >= 0 && wy >= 0 && wx < world.w && wy < world.h ? wy * world.w + wx : -1;
+        let L = full;
+        if (R > 0 && k >= 0 && full.depth[k] > front) {
+          const r = Math.hypot(x - cx, (y - cy) * 1.15);
+          if (r < R - bayer(wx, wy) * 9) L = cut;
+        }
+        const c = k >= 0 ? L.color[k] : 255;
+        if (c === 255) {
+          idx[o] = dark[o] = backdrop.sample(x, y);
+          depth[o] = -1e9;
+          z[o] = 0;
+          floor[o] = 0;
+        } else {
+          idx[o] = c;
+          dark[o] = L.shaded[k];
+          depth[o] = L.depth[k];
+          z[o] = L.z[k];
+          floor[o] = L.floor[k];
+        }
+      }
+    }
+  }
+
+  /** Someone's long shadow, falling correctly over whatever it lands on. */
+  private castShadow(a: Actor): void {
+    const { vw, vh, cam, idx, dark, depth, z } = this;
+    const { cast } = a.sprite;
+    const x0 = Math.max(0, a.sx + cast.x - 2), x1 = Math.min(vw, a.sx + cast.x + cast.w + 2);
+    const y0 = Math.max(0, a.sy + cast.y - 50), y1 = Math.min(vh, a.sy + cast.y + cast.h);
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const k = y * vw + x;
+      if (depth[k] < -1e8 || idx[k] === dark[k]) continue;
+      let mx = x - a.sx - cast.x, my = y - a.sy - cast.y;
+      const h = z[k];
+      if (h > 0.01) {
+        // Follow the sunbeam from this pixel down to the ground and look there instead.
+        const t = h / SUN.z, u = (x + cam.x + 0.5) / TX;
+        const wx = (depth[k] + u) / 2, wy = (depth[k] - u) / 2;
+        if ((wx - a.x) * SUN.x + (wy - a.y) * SUN.y > 0.35) continue;
+        const gx = wx - SUN.x * t, gy = wy - SUN.y * t;
+        mx = Math.floor((gx - gy) * TX - (a.x - a.y) * TX - cast.x);
+        my = Math.floor((gx + gy) * TY - (a.x + a.y) * TY - cast.y);
+      }
+      if (mx >= 0 && my >= 0 && mx < cast.w && my < cast.h && cast.bits[my * cast.w + mx]) idx[k] = dark[k];
+    }
+  }
+
+  /** Paints what an enemy sees on the ground, using the same ray fan the sight rules describe. */
+  private viewCone(v: { x: number; y: number; facing: number }, alert: boolean, game: Game): void {
+    const { vw, vh, cam, depth, floor, mark } = this;
+    const R = TUNING.enemy.viewDistance;
+    const sx = isoX(v.x, v.y) - cam.x, sy = isoY(v.x, v.y) - cam.y, rx = R * Math.SQRT2 * TX, ry = R * Math.SQRT2 * TY;
+    if (sx + rx < 0 || sx - rx > vw || sy + ry < 0 || sy - ry > vh) return;
+    const fan = sightFan(v, game.solids);
+    const x0 = Math.max(0, Math.floor(sx - rx)), x1 = Math.min(vw, Math.ceil(sx + rx));
+    const y0 = Math.max(0, Math.floor(sy - ry)), y1 = Math.min(vh, Math.ceil(sy + ry));
+    const fill = alert ? MARK.alert : MARK.cone, line = alert ? MARK.alertEdge : MARK.edge;
+    const width = (FAN_RAYS - 1) * fan.step;
+    const cos = Math.cos(v.facing), sin = Math.sin(v.facing), minCos = Math.cos(width / 2 + 0.02);
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const k = y * vw + x;
+      if (!floor[k]) continue;
+      const u = (x + cam.x + 0.5) / TX;
+      const dx = (depth[k] + u) / 2 - v.x, dy = (depth[k] - u) / 2 - v.y;
+      const d = Math.hypot(dx, dy);
+      if (d > R || d < 0.3 || dx * cos + dy * sin < d * minCos) continue;
+      let a = Math.atan2(dy, dx) - fan.start;
+      a -= Math.PI * 2 * Math.floor((a + Math.PI) / (Math.PI * 2));
+      const i = Math.round(a / fan.step);
+      if (i < 0 || i >= FAN_RAYS || d >= fan.reach[i]) continue;
+      if (d > R - 0.1 || a * d < 0.07 || (width - a) * d < 0.07) { mark[k] = line; continue; }
+      const h = fan.hidden[i];
+      let low = false;
+      for (let q = 0; q < h.length; q += 2) if (d > h[q] && d < h[q + 1]) { low = true; break; }
+      // Ground that is only safe crouched is hatched. The hatch is fixed to the world, not the screen.
+      if (!low) { if (mark[k] !== line) mark[k] = fill; } else if (((x + cam.x) + 2 * (y + cam.y)) % 6 === 0 && !mark[k]) mark[k] = fill;
+    }
+  }
+
+  /** Corner marks on the ground where the crate has to go. */
+  private exitMark(game: Game, loaded: boolean, now: number): void {
+    if (!loaded || (game.state.phase === 'playing' && now % 1 > 0.72)) return;
+    const { exit } = game.level, { vw, vh, cam, depth, floor, mark } = this;
+    const xs = [isoX(exit.x0, exit.y1), isoX(exit.x1, exit.y0)], ys = [isoY(exit.x0, exit.y0), isoY(exit.x1, exit.y1)];
+    for (let y = Math.max(0, Math.floor(ys[0] - cam.y)); y < Math.min(vh, ys[1] - cam.y + 1); y++) {
+      for (let x = Math.max(0, Math.floor(xs[0] - cam.x)); x < Math.min(vw, xs[1] - cam.x + 1); x++) {
+        const k = y * vw + x;
+        if (!floor[k]) continue;
+        const u = (x + cam.x + 0.5) / TX, wx = (depth[k] + u) / 2, wy = (depth[k] - u) / 2;
+        const a = Math.min(wx - exit.x0, exit.x1 - wx), b = Math.min(wy - exit.y0, exit.y1 - wy);
+        if (a >= 0 && b >= 0 && Math.min(a, b) < 0.13 && Math.max(a, b) < 1) mark[k] = MARK.exit;
+      }
+    }
+  }
+
+  private drawActor(a: Actor, hidden: boolean): void {
+    const { vw, vh, depth, out, cam, world } = this;
+    const s = a.sprite, base = a.x + a.y;
+    const table = hidden ? TINT.hidden : PLAIN;
+    // Sunlight is tested up his height, so he passes into shadow from the feet up.
+    const sunlit: boolean[] = [];
+    for (let i = 0; i < 14; i++) sunlit.push(world.sun.lit(a.x, a.y, 0.1 + i * 0.2, 0.02));
+    for (let y = 0; y < s.h; y++) {
+      const Y = a.sy + s.y + y;
+      if (Y < 0 || Y >= vh) continue;
+      for (let x = 0; x < s.w; x++) {
+        const X = a.sx + s.x + x;
+        if (X < 0 || X >= vw) continue;
+        const o = y * s.w + x;
+        if (s.lit[o] === 255) continue;
+        const k = Y * vw + X;
+        // Arms and pack may reach over a wall he stands against, so his depth is kept shallow.
+        const d = base + 0.3 + Math.max(-0.15, Math.min(0.3, s.depth[o]));
+        if (d < depth[k]) {
+          // Behind something: keep a flat, open-weave silhouette.
+          if (a.who !== 'crate' && ((X + cam.x + Y + cam.y) & 1) === 0) out[k] = PALETTE[a.who === 'man' ? C.teal : C.redDark];
+          continue;
+        }
+        depth[k] = d;
+        const on = sunlit[Math.max(0, Math.min(13, Math.round(s.z[o] * 5)))];
+        out[k] = table[on ? s.lit[o] : s.shade[o]];
+      }
+    }
+  }
+
+  /** Motes drifting in the last light. */
+  private dust(now: number): void {
+    const { cam, world, vw, vh, depth, out } = this;
+    for (let i = 0; i < 150; i++) {
+      const W = world.w / TX / 2, H = W;
+      const x = (hash(i, 1) * W + now * (0.22 + hash(i, 4) * 0.2)) % W, y = (hash(i, 2) * H + Math.sin(now * 0.3 + i) * 0.4 + H) % H;
+      const z = 0.4 + hash(i, 3) * 2 + Math.sin(now * 0.7 + i * 2) * 0.2;
+      const X = Math.floor(isoX(x, y)) - cam.x, Y = Math.floor(isoY(x, y) - z * TZ) - cam.y;
+      if (X < 0 || Y < 0 || X >= vw || Y >= vh) continue;
+      const k = Y * vw + X;
+      if (depth[k] > x + y || depth[k] < -1e8 || !world.sun.lit(x, y, z)) continue;
+      out[k] = PALETTE[C.amber];
+    }
+  }
+
+  // --- Interface ------------------------------------------------------------------------------
+
+  private dot(x: number, y: number, c: number): void {
+    if (x >= 0 && y >= 0 && x < this.vw && y < this.vh) this.out[y * this.vw + x] = PALETTE[c];
+  }
+  private rect(x: number, y: number, w: number, h: number, c: number): void {
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) this.dot(x + i, y + j, c);
+  }
+  private text(s: string, x: number, y: number, c: number): void {
+    const plot = (dx: number, dy: number, col: number) => [...s].forEach((ch, i) =>
+      GLYPHS[ch]?.forEach((row, j) => { for (let q = 0; q < 5; q++) if (row[q] === '#') this.dot(x + i * 6 + q + dx, y + j + dy, col); }));
+    for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1], [1, 1]]) plot(dx, dy, C.outline);
+    plot(0, 0, c);
+  }
+  private art(rows: string[], x: number, y: number, colors: Record<string, number>): void {
+    rows.forEach((r, j) => [...r].forEach((ch, i) => { if (ch !== ' ') this.dot(x + i, y + j, colors[ch]); }));
+  }
+
+  private interface(game: Game, actors: Actor[], man: Actor, frame: Frame, now: number): void {
+    const { vw, vh, cam } = this;
+    const s = game.state, p = s.player;
+    const kg = carriedWeight(s.items);
+
+    // Suspicion over each enemy.
+    s.enemies.forEach((e, i) => {
+      const f = frame.enemies[i];
+      const x = snap(isoX(f.x, f.y)) - cam.x, y = snap(isoY(f.x, f.y)) - cam.y - 52;
+      const full = Math.round(e.suspicion * 13);
+      this.rect(x - 8, y - 1, 17, 6, C.outline);
+      this.rect(x - 7, y, 15, 4, e.suspicion > 0 ? C.dim : C.shadow);
+      this.rect(x - 6, y + 1, 13, 2, C.outline);
+      this.rect(x - 6, y + 1, full, 2, e.suspicion > 0.6 ? C.red : C.amber);
+      if (e.suspicion > TUNING.suspicion.noticeAt) {
+        const hot = e.suspicion >= 1 ? C.red : C.amber;
+        const g = e.suspicion > 0.6 ? ['ooooo', 'o##o ', 'o##o ', 'o##o ', 'o##o ', 'ooooo', 'o##o ', 'ooooo'].map((r) => r.slice(0, 4))
+          : ['oooooo', 'o####o', 'ooo##o', ' o##oo', ' o##o ', ' oooo ', ' o##o ', ' oooo '];
+        this.art(g, x - (g[0].length >> 1), y - 10, { o: C.outline, '#': hot });
+      }
+    });
+
+    // An eye over the man: shut when nobody could see him, open when somebody could, red when seen.
+    if (s.phase === 'playing' && this.threatened(game)) {
+      const low = p.crouched || p.lifting > 0;
+      const x = man.sx - 5, y = man.sy - (low ? 36 : 52) - (kg > 0 && !low ? 5 : 0);
+      if (p.cover === 'hidden') {
+        this.art(['           ', ' oo     oo ', 'o##ooooo##o', ' oo#####oo ', ' o#o#o#o#o ', '  o o o o  '], x, y, { o: C.outline, '#': C.tealBright });
+      } else {
+        const c = p.cover === 'seen' ? C.red : C.text;
+        this.art(['  ooooooo  ', ' o#######o ', 'o##ooo###o '.replace('ooo###o ', 'oxxo###o').slice(0, 11), 'o##oxxo##o ', ' o#######o ', '  ooooooo  '], x, y, { o: C.outline, '#': c, x: c });
+      }
+    }
+
+    // Key prompt over the crate.
+    const item = s.phase === 'playing' ? game.itemInReach() : null;
+    for (const a of actors) {
+      if (a.who !== 'crate' || p.lifting > 0) continue;
+      const y = a.sy - 31 + Math.round(Math.sin(now * 3) * 1.4);
+      if (item) {
+        this.rect(a.sx - 6, y - 2, 13, 13, C.outline);
+        this.rect(a.sx - 5, y - 1, 11, 11, C.text);
+        GLYPHS.E.forEach((r, j) => [...r].forEach((c, i) => { if (c === '#') this.dot(a.sx - 2 + i, y + 1 + j, C.outline); }));
+      } else {
+        this.art(['ooooooo', 'o#####o', ' o###o ', '  o#o  ', '   o   '], a.sx - 3, y + 4, { o: C.outline, '#': C.amber });
+      }
+    }
+
+    // Load, bottom right.
+    const label = `${kg} KG`;
+    const bx = vw - 58;
+    this.art([' ooooooo ', 'o#######o', 'o#ooooo#o', 'o#######o', 'o#o###o#o', 'o#ooooo#o', 'o#######o', ' ooooooo '], bx - 13, vh - 17, { o: C.outline, '#': kg ? C.amber : C.dim });
+    this.text(label, bx, vh - 19, kg ? C.bright : C.text);
+    this.rect(bx - 1, vh - 10, 50, 4, C.outline);
+    this.rect(bx, vh - 9, 48, 2, C.shadow);
+    this.rect(bx, vh - 9, Math.round(48 * Math.min(1, kg / TUNING.weight.hudFull)), 2, C.amber);
+
+    // Controls, bottom left.
+    let x = 8;
+    for (const [key, what] of [['WASD', 'MOVE'], ['SHIFT', 'CROUCH'], ['E', 'LIFT'], ['R', 'RESTART']]) {
+      this.text(key, x, vh - 14, C.text);
+      x += textWidth(key) + 5;
+      this.text(what, x, vh - 14, C.soft);
+      x += textWidth(what) + 11;
+    }
+
+    const centre = (t: string, y: number, c: number) => this.text(t, (vw - textWidth(t)) >> 1, y, c);
+    if (s.phase === 'playing') {
+      if (kg === 0 && s.time < 6) centre('FIND THE CRATE. BRING IT BACK HERE.', 14, C.text);
+      return;
+    }
+    const caught = s.phase === 'caught';
+    const y = 10, grow = Math.min(1, s.phaseTime * 6), half = Math.round((vw / 2) * grow);
+    this.rect((vw >> 1) - half, y, half * 2, 34, C.outline);
+    this.rect((vw >> 1) - half, y + 1, half * 2, 1, caught ? C.red : C.amber);
+    this.rect((vw >> 1) - half, y + 32, half * 2, 1, caught ? C.red : C.amber);
+    if (grow < 1) return;
+    const t = Math.floor(s.time), time = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+    centre(caught ? 'CAUGHT' : `CRATE DELIVERED - ${time}`, y + 7, caught ? C.orange : C.bright);
+    centre(caught ? 'PRESS R TO TRY AGAIN' : 'PRESS R TO GO AGAIN', y + 20, C.text);
+  }
+}

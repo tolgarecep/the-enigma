@@ -1,0 +1,109 @@
+/** Collision, wall sliding, load and reset, checked against the real simulation. */
+import { TUNING } from '../src/config.ts';
+import { LEVEL } from '../src/level.ts';
+import { Camera } from '../src/camera.ts';
+import { Game, loadFactor, type Controls } from '../src/sim/game.ts';
+
+const DT = 1 / TUNING.tickRate, R = TUNING.player.radius;
+let failed = false;
+const check = (ok: boolean, what: string) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed = true; };
+const none: Controls = { up: false, down: false, left: false, right: false, crouch: false, use: false };
+const dirs: Partial<Controls>[] = [
+  { up: true }, { up: true, right: true }, { right: true }, { down: true, right: true },
+  { down: true }, { down: true, left: true }, { left: true }, { up: true, left: true },
+];
+/** The level with nobody in it, so walking can be tested on its own. */
+const empty = () => new Game({ ...LEVEL, patrols: [] });
+const g = empty();
+const overlap = () => Math.max(0, ...g.solids.filter((s) => s.z0 < 0.5).map((s) => {
+  const p = g.state.player;
+  return R - Math.hypot(p.x - Math.max(s.x0, Math.min(p.x, s.x1)), p.y - Math.max(s.y0, Math.min(p.y, s.y1)));
+}));
+
+// Walk at everything from every direction, then make sure he can walk away again.
+let worst = 0, stuck = 0, tries = 0;
+for (const s of g.solids.filter((q) => q.z0 < 0.5)) {
+  for (let side = 0; side < 4; side++) for (let k = 0; k < 8; k++) {
+    g.reset();
+    const p = g.state.player;
+    p.x = side === 0 ? s.x0 - 0.6 : side === 1 ? s.x1 + 0.6 : (s.x0 + s.x1) / 2;
+    p.y = side === 2 ? s.y0 - 0.6 : side === 3 ? s.y1 + 0.6 : (s.y0 + s.y1) / 2;
+    // Only start from places he could really be standing.
+    if (overlap() > 0 || p.x < 1 || p.y < 1 || p.x > LEVEL.width - 1 || p.y > LEVEL.height - 1) continue;
+    for (let i = 0; i < 40; i++) g.step({ ...none, ...dirs[k] }, DT);
+    worst = Math.max(worst, overlap());
+    tries++;
+    const at = { ...p };
+    let far = 0;
+    for (const d of dirs) {
+      Object.assign(p, at);
+      for (let i = 0; i < 40; i++) g.step({ ...none, ...d }, DT);
+      far = Math.max(far, Math.hypot(p.x - at.x, p.y - at.y));
+    }
+    if (far < 0.5) { stuck++; console.log('  stuck near', at.x.toFixed(2), at.y.toFixed(2)); }
+  }
+}
+check(worst < 0.01, `never inside anything (${tries} approaches, deepest ${worst.toFixed(4)})`);
+check(stuck === 0, `never stuck (${stuck})`);
+
+// Long random walk.
+let seed = 7;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+g.reset();
+worst = 0;
+let c: Controls = none;
+for (let i = 0; i < 200000; i++) {
+  if (i % 25 === 0) c = { ...none, ...dirs[Math.floor(rnd() * 8)], crouch: rnd() < 0.3 };
+  g.step(c, DT);
+  worst = Math.max(worst, overlap());
+}
+check(worst < 0.01, `never inside anything on a long random walk (deepest ${worst.toFixed(4)})`);
+
+// The camera must not tremble: turning back twice within a sixth of a second counts as a tremor.
+{
+  const cam = new Camera(LEVEL.width, LEVEL.height);
+  let tremors = 0, gap = 0, x = 0, y = 0;
+  const last = [{ dir: 0, turned: -99 }, { dir: 0, turned: -99 }];
+  g.reset();
+  for (let i = 0; i < 60000; i++) {
+    if (i % 45 === 0) c = { ...none, ...(rnd() < 0.15 ? {} : dirs[Math.floor(rnd() * 8)]), crouch: rnd() < 0.3 };
+    g.step(c, DT);
+    const q = g.state.player;
+    cam.step(q.vx, q.vy, DT);
+    cam.place(q.x, q.y, 427, 240);
+    [cam.x - x, cam.y - y].forEach((d, a) => {
+      const l = last[a], dir = Math.sign(d);
+      if (i < 2 || !dir) return;
+      if (l.dir && dir !== l.dir) {
+        if (i - l.turned < 10) tremors++;
+        l.turned = i;
+      }
+      l.dir = dir;
+      gap = Math.max(gap, Math.abs(d));
+    });
+    x = cam.x;
+    y = cam.y;
+  }
+  check(tremors === 0 && gap <= 5, `camera never trembles over 1000 s of erratic walking (${tremors} tremors, largest step ${gap} px)`);
+}
+
+// Pushing diagonally at a long wall slides along it.
+g.reset();
+const bus = g.solids.find((s) => s.z1 === 2.35 && s.x1 - s.x0 > 6.5 && s.y0 > 25)!;
+Object.assign(g.state.player, { x: bus.x0 + 1, y: bus.y1 + R });
+for (let i = 0; i < 60; i++) g.step({ ...none, right: true }, DT);
+check(g.state.player.speed > 1.9 && Math.abs(g.state.player.y - bus.y1 - R) < 0.01,
+  `slides along walls (${g.state.player.speed.toFixed(2)} of ${TUNING.player.walkSpeed} tiles/s at 45 degrees)`);
+
+// Load.
+const cruise = (load: boolean, crouch: boolean) => {
+  g.reset();
+  Object.assign(g.state.player, { x: 20, y: 25.2 });
+  g.state.items[0].carried = load;
+  for (let i = 0; i < 45; i++) g.step({ ...none, right: true, down: true, crouch }, DT);
+  return g.state.player.speed;
+};
+const v = [cruise(false, false), cruise(true, false), cruise(false, true), cruise(true, true)];
+check(v[1] < v[0] * 0.7 && v[3] < v[2] * 0.7, `the crate slows him: walk ${v[0].toFixed(2)} -> ${v[1].toFixed(2)}, crouch ${v[2].toFixed(2)} -> ${v[3].toFixed(2)}`);
+check(loadFactor(34) > loadFactor(68), 'more weight, less speed');
+process.exit(failed ? 1 : 0);
