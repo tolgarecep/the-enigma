@@ -61,6 +61,9 @@ export interface Viewer { x: number; y: number; facing: number; vision: Vision }
 export const GROUND_VISION: Vision = {
   eye: TUNING.enemy.eyeHeight, range: TUNING.enemy.viewDistance, angle: TUNING.enemy.viewAngle,
 };
+export const GHOST_VISION: Vision = {
+  eye: TUNING.enemy.eyeHeight, range: TUNING.ghost.viewDistance, angle: TUNING.ghost.viewAngle,
+};
 export const SCOUT_VISION: Vision = {
   eye: TUNING.scout.towerHeight + TUNING.enemy.eyeHeight, range: TUNING.scout.viewDistance, angle: TUNING.scout.viewAngle,
 };

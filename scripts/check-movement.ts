@@ -168,4 +168,39 @@ check(loadFactor(34) > loadFactor(68), 'more weight, less speed');
   }
   check(drops > 500 && bad === 0, `a dropped crate can always be fetched (${drops} drops, ${bad} lost; lands ${near.toFixed(1)} to ${far.toFixed(1)} tiles away, ${Math.round((100 * side) / drops)}% on the side he fell)`);
 }
+// Nightfall: lifting the crate turns some of them into ghosts, who cross walls and can catch him.
+{
+  const n = new Game(LEVEL), crate = LEVEL.items[0];
+  const calm = () => { for (const e of n.state.enemies) e.suspicion = 0; };
+  Object.assign(n.state.player, { x: crate.x - 0.9, y: crate.y + 0.3 });
+  n.step(none, DT);
+  const before = n.state.night;
+  n.step({ ...none, use: true }, DT);
+  // Out of everyone's way while the sun sets.
+  const away = () => Object.assign(n.state.player, { x: 1.2, y: 1.2 });
+  let blind = true, crossed = 0, menInWalls = 0;
+  for (let i = 0; i < 90 * TUNING.tickRate; i++) {
+    away();
+    calm();
+    n.step(none, DT);
+    for (const e of n.state.enemies) {
+      if (e.form === 'changing' && e.sees) blind = false;
+      const inside = !e.def.scout && n.solids.some((q) => q.z0 === 0 && e.x > q.x0 && e.x < q.x1 && e.y > q.y0 && e.y < q.y1);
+      if (inside && e.form === 'ghost') crossed++;
+      if (inside && e.form === 'man') menInWalls++;
+    }
+  }
+  const ghosts = n.state.enemies.filter((e) => e.form === 'ghost');
+  check(before === 0 && n.state.night === 1 && ghosts.length > 0 && ghosts.length < n.state.enemies.length && blind,
+    `the crate brings the night: ${ghosts.length} of ${n.state.enemies.length} become ghosts, seeing nothing while they change`);
+  check(crossed > 0 && menInWalls === 0, 'ghosts pass through walls, men do not');
+  const e = ghosts[0];
+  for (let i = 0; i < 300 && n.state.phase === 'playing'; i++) {
+    Object.assign(n.state.player, { x: e.x + Math.cos(e.facing) * 1.5, y: e.y + Math.sin(e.facing) * 1.5, vx: 0, vy: 0 });
+    n.step(none, DT);
+  }
+  check((n.state.phase as string) === 'caught', 'a ghost can catch him');
+  n.reset();
+  check(n.state.night === 0 && !n.state.nightfall && n.state.enemies.every((q) => q.form === 'man'), 'a restart brings back the day and the men');
+}
 process.exit(failed ? 1 : 0);

@@ -4,6 +4,8 @@
  */
 export const PALETTE: number[] = [];
 const seen = new Map<string, number>();
+/** Colours mixed for the dark already, which nightfall leaves alone. */
+const nocturnal = new Set<number>();
 
 function color(hex: string): number {
   let i = seen.get(hex);
@@ -88,6 +90,12 @@ export const C = {
   // Sky, top to horizon.
   sky: ramp('241d40 35264e 4b2f5a 663a62 874866 a95a64 cb7060 e68c5c f4ac62 fac878 fde2a0'),
   sun: color('fff6d0'),
+  /** Night sky, top to horizon, and its stars. */
+  night: ramp('090a1a 0d0f24 13142e 1b1938 271f42 38284c 4d2f50'),
+  star: color('cfd8f0'),
+  starDim: color('56608c'),
+  moonSea: color('a3aed0'),
+  ghost: ramp('16343e 27565c 47868a 7cbcb4 b8e6d6 eefff2'),
   cloudLit: color('f59a62'),
   far: ramp('a95a64 874866 c0685f'),
   mid: ramp('663a62 4b2f5a 8f4c62'),
@@ -99,19 +107,71 @@ function blend(c: number, t: number, k: number): number {
   return (0xff000000 | ch(16) | ch(8) | ch(0)) >>> 0;
 }
 
-/** Whole-palette recolourings, so overlays stay flat, limited colour rather than soft alpha. */
-function tint(target: number, k: number): Uint32Array {
-  return Uint32Array.from(PALETTE, (c) => blend(c, target, k));
-}
+for (const c of [...C.night, C.star, C.starDim, C.moonSea, ...C.ghost]) nocturnal.add(c);
+
 const abgr = (hex: number) => ((hex & 255) << 16) | (hex & 0xff00) | (hex >> 16);
-export const PLAIN = Uint32Array.from(PALETTE);
-export const TINT = {
-  cone: tint(abgr(0xf0503c), 0.4),
-  coneEdge: tint(abgr(0xff8a5c), 0.75),
-  coneAlert: tint(abgr(0xff3030), 0.62),
-  coneAlertEdge: tint(abgr(0xffc09a), 0.9),
-  exit: tint(abgr(0xfdeab0), 0.45),
+
+/**
+ * Whole-palette recolourings, so overlays and nightfall stay flat, limited colour rather than
+ * soft alpha.
+ */
+export interface Tables {
+  plain: Uint32Array;
+  /** People keep a little more light than the ground, to stand out from it. */
+  people: Uint32Array;
   /** The man while cover hides him: sunk into the blue of the shadows. */
-  hidden: tint(abgr(0x1c3c5c), 0.27),
-  fade: tint(abgr(0x12101c), 0.62),
-};
+  hidden: Uint32Array;
+  fade: Uint32Array;
+  /** Indexed by MARK, and again from MOONLIT up for ground and walls the moon reaches. */
+  marks: Uint32Array[];
+}
+
+export const MARK = { none: 0, cone: 1, edge: 2, alert: 3, alertEdge: 4, exit: 5, ghost: 6, ghostEdge: 7 };
+
+export const MOONLIT = 8;
+
+const STEPS = 12;
+const cache: Tables[] = [];
+
+/** Recolourings for a given darkness, from 0 to 1, in a dozen steps. */
+export function tablesFor(night: number): Tables {
+  const step = Math.round(night * STEPS);
+  return (cache[step] ??= build(step / STEPS));
+}
+
+function build(night: number): Tables {
+  // Night blue: red goes first, blue holds on.
+  const dim = (c: number, k: number) => {
+    const ch = (s: number, keep: number, lift: number) => Math.round(((c >>> s) & 255) * (1 - k + k * keep) + k * lift) << s;
+    return (0xff000000 | ch(16, 0.74, 15) | ch(8, 0.5, 8) | ch(0, 0.4, 6)) >>> 0;
+  };
+  const plain = Uint32Array.from(PALETTE, (c, i) => (nocturnal.has(i) ? c : dim(c, night)));
+  const people = Uint32Array.from(PALETTE, (c, i) => (nocturnal.has(i) ? c : dim(c, night * 0.3)));
+  const over = (from: Uint32Array, hex: number, k: number) => from.map((c) => blend(c, abgr(hex), k));
+  // What the moon touches: nearly colourless, a step above the dark around it.
+  const moonlit = Uint32Array.from(PALETTE, (c, i) => {
+    if (nocturnal.has(i)) return c;
+    const light = (c & 255) * 0.32 + ((c >>> 8) & 255) * 0.5 + ((c >>> 16) & 255) * 0.18;
+    const ch = (s: number, cold: number, keep: number) => Math.round(light * cold + ((c >>> s) & 255) * keep) << s;
+    return (0xff000000 | ch(16, 0.62, 0.1) | ch(8, 0.42, 0.08) | ch(0, 0.27, 0.12)) >>> 0;
+  });
+  const marks = (base: Uint32Array) => [
+    base,
+    over(base, 0xf0503c, 0.4), over(base, 0xff8a5c, 0.75),
+    over(base, 0xff3030, 0.62), over(base, 0xffc09a, 0.9),
+    over(base, 0xfdeab0, 0.45),
+    over(base, 0x58c8bc, 0.36), over(base, 0xb8e6d6, 0.72),
+  ];
+  return {
+    plain, people,
+    hidden: over(people, 0x1c3c5c, 0.27),
+    fade: over(plain, 0x12101c, 0.62),
+    marks: [...marks(plain), ...marks(moonlit)],
+  };
+}
+
+/** Every colour as the ghostly one of the same brightness. */
+export const GHOSTLY = Uint8Array.from(PALETTE, (c) => {
+  const light = ((c & 255) * 0.35 + ((c >>> 8) & 255) * 0.5 + ((c >>> 16) & 255) * 0.15) / 255;
+  return C.ghost[Math.min(5, Math.floor(1.2 + light * 6))];
+});

@@ -8,8 +8,8 @@
 import { writeFileSync } from 'node:fs';
 import { TUNING } from '../src/config.ts';
 import { LEVEL } from '../src/level.ts';
-import { carriedWeight, createEnemy, Game, loadFactor, stepPatrol, type Controls } from '../src/sim/game.ts';
-import { angleDiff, clearLine, GROUND_VISION, hasLine, hiddenAt, SCOUT_VISION, sightFan } from '../src/sim/sight.ts';
+import { carriedWeight, createEnemy, Game, loadFactor, stepNight, stepPatrol, type Controls } from '../src/sim/game.ts';
+import { angleDiff, clearLine, GROUND_VISION, hasLine, hiddenAt, SCOUT_VISION, sightFan, GHOST_VISION, type Vision } from '../src/sim/sight.ts';
 import { buildSolids, EDGE_INSET } from '../src/sim/world.ts';
 
 const solids = buildSolids(LEVEL);
@@ -45,9 +45,9 @@ LEVEL.patrols.forEach((p, i) => {
 {
   let wrong = 0, total = 0;
   for (const def of LEVEL.patrols) {
-    for (const stop of def.route) {
+    for (const stop of [...def.route, ...(def.ghostRoute ?? [])]) {
       for (let f = 0; f < 6; f++) {
-        const v = { x: stop.x, y: stop.y, facing: f * 1.05, vision: def.scout ? SCOUT_VISION : GROUND_VISION };
+        const v = { x: stop.x, y: stop.y, facing: f * 1.05, vision: def.scout ? SCOUT_VISION : def.ghostRoute?.includes(stop) ? GHOST_VISION : GROUND_VISION };
         const fan = sightFan(v, solids);
         for (let i = 0; i < fan.standing.length; i += 3) {
           for (let d = 0.6; d < v.vision.range; d += 0.37) {
@@ -70,15 +70,23 @@ const W = Math.floor(LEVEL.width / CELL) + 1, H = Math.floor(LEVEL.height / CELL
 const SLACK = { range: 0.35, angle: 0.1, time: 0.3 };
 
 // Where every enemy is, for the whole horizon.
-const tracks = LEVEL.patrols.map((def) => {
-  const e = createEnemy(def), out: { x: number; y: number; facing: number }[] = [];
+type Track = { x: number; y: number; facing: number; vision: Vision | null }[];
+/** `lift` is when the crate is picked up, which brings the night and the ghosts. */
+function follow(lift: number): { out: Track; scout: boolean }[] {
+  const enemies = LEVEL.patrols.map(createEnemy), dt = 1 / TUNING.tickRate;
+  const all = enemies.map((e) => ({ out: [] as Track, scout: !!e.def.scout }));
   const n = Math.round(TICK * TUNING.tickRate);
+  let night = 0;
   for (let i = 0; i <= HORIZON / TICK + 20; i++) {
-    out.push({ x: e.x, y: e.y, facing: e.facing });
-    for (let k = 0; k < n; k++) stepPatrol(e, 1 / TUNING.tickRate);
+    enemies.forEach((e, k) => all[k].out.push({ x: e.x, y: e.y, facing: e.facing, vision: e.form === 'changing' ? null : e.vision }));
+    for (let k = 0; k < n; k++) {
+      if (i * TICK >= lift && night < 1) night = stepNight(night, enemies, dt);
+      for (const e of enemies) if (e.form !== 'changing') stepPatrol(e, dt);
+    }
   }
-  return { out, vision: e.vision, scout: !!def.scout };
-});
+  return all;
+}
+let tracks = follow(Infinity);
 
 const cache = new Map<number, boolean>();
 function seenAt(cx: number, cy: number, tick: number, crouch: boolean): boolean {
@@ -88,8 +96,9 @@ function seenAt(cx: number, cy: number, tick: number, crouch: boolean): boolean 
   v = false;
   const x = cx * CELL, y = cy * CELL;
   const h = crouch ? TUNING.player.crouchHeight : TUNING.player.standHeight;
-  for (const { out: tr, vision, scout } of tracks) {
-    const e = tr[Math.max(0, Math.min(tr.length - 1, tick))];
+  for (const { out: tr, scout } of tracks) {
+    const e = tr[Math.max(0, Math.min(tr.length - 1, tick))], { vision } = e;
+    if (!vision) continue;
     const dx = x - e.x, dy = y - e.y, d = Math.hypot(dx, dy);
     if (d > vision.range + SLACK.range) continue;
     const half = (vision.angle * Math.PI) / 360 + SLACK.angle;
@@ -205,9 +214,13 @@ for (const [name, allowed] of Object.entries(routes)) {
   check(!!out, `${name} route in, unloaded` + (out ? `: ${length(out).toFixed(0)} tiles, ${out.at(-1)!.t.toFixed(0)} s, ${Math.round(100 * out.filter((s) => s.crouch).length / out.length)}% crouched` : ''));
   if (!out) continue;
   const last = out.at(-1)!;
+  tracks = follow(last.t + 0.12);
+  cache.clear();
   const back = search([last.x / CELL, last.y / CELL], Math.round((last.t + 1.2) / TICK),
     (x, y) => x > exit.x0 + 0.4 && x < exit.x1 - 0.4 && y > exit.y0 + 0.4 && y < exit.y1 - 0.4, kg, allowed);
   check(!!back, `${name} route out, carrying the crate` + (back ? `: ${(back.at(-1)!.t - last.t).toFixed(0)} s, ${Math.round(100 * back.filter((s) => s.crouch).length / back.length)}% crouched` : ''));
+  tracks = follow(Infinity);
+  cache.clear();
   if (!back) continue;
   report[name] = { out, back };
   const run = play(out, back);

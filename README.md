@@ -28,6 +28,9 @@ Turning swings the crate outward. Turn left and you have to lean left, turn righ
 you go down on one knee and the crate is thrown aside. Go and lift it again. The bar at your feet shows the tip and which key to press.
 Left and right are the man's own. Standing still steadies the load.
 
+Lifting the crate brings the night. Two of the scavengers fade away and come back as ghosts, who drift
+through walls. Walls still block their sight, so hiding works on them as on anyone.
+
 ## Where things are
 
 - `src/config.ts`: every tuning value (speeds, weights, view ranges, suspicion, camera)
