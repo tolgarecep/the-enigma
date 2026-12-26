@@ -1,3 +1,4 @@
+import { TUNING } from '../config.ts';
 import type { LevelDef, PropKind } from '../level.ts';
 
 /** Axis-aligned solid. Blocks movement and, up to z1, sight. */
@@ -26,6 +27,7 @@ export const PROP_SHAPES: Record<PropKind, [number, number, number, number, numb
   barrels: [[-0.62, -0.62, 0.62, 0.62, 1.05]],
   lamp: [[-0.14, -0.14, 0.14, 0.14, 0.3]],
   slab: [[-1.5, -0.5, 1.5, 0.5, 1.08]],
+  tower: [[-0.7, -0.7, 0.7, 0.7, TUNING.scout.towerHeight]],
   tree: [[-0.2, -0.2, 0.2, 0.2, 0.3]],
 };
 

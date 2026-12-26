@@ -13,7 +13,7 @@ import { GBuffer, Mesh } from './raster.ts';
 type V3 = [number, number, number];
 
 export interface Look {
-  kind: 'man' | 0 | 1 | 2;
+  kind: 'man' | 0 | 1 | 2 | 3;
   crouched: boolean;
   /** Something heavy is strapped to the pack. */
   loaded: boolean;
@@ -170,7 +170,7 @@ function pose(look: Look, facing: number, moving: boolean, frame: number): Mesh 
   }
 
   // --- Coat: rings from the shoulders down, opened at the front, hem driven by the legs ---
-  const cloth: Material = man ? 'coat' : (['jacketA', 'jacketB', 'jacketC'] as const)[look.kind as number];
+  const cloth: Material = man ? 'coat' : (['jacketA', 'jacketB', 'jacketC', 'jacketB'] as const)[look.kind as number];
   const lining: Material = man ? 'coatIn' : cloth;
   const hemZ = crouched ? 0.07 : man ? 0.3 : look.kind === 1 ? 0.5 : 0.68;
   const flare = man ? (crouched ? 0.12 : 0.125) : look.kind === 1 ? 0.09 : 0.03;
@@ -267,7 +267,7 @@ function pose(look: Look, facing: number, moving: boolean, frame: number): Mesh 
       const b = (t: number, u: number) => rig.torso(Math.cos(t) * 0.178, Math.sin(t) * 0.222, u);
       rig.quad(b(t0, 0.12), b(t1, 0.12), b(t1, 0.2), b(t0, 0.2));
     }
-  } else if (look.kind === 0) {
+  } else if (look.kind === 0 || look.kind === 3) {
     rig.use('hood', 21);
     rig.ball([head[0] - 0.05, head[1], head[2] + 0.03], 0.15, 0.155, 0.17);
     rig.ball([head[0] - 0.09, head[1], head[2] - 0.12], 0.14, 0.18, 0.1);
@@ -296,8 +296,9 @@ function pose(look: Look, facing: number, moving: boolean, frame: number): Mesh 
     if (man && loaded) hand = rig.torso(0.2, side * 0.17, 0.3);
     else if (crouched) hand = [sh[0] + 0.16 + side * swing, side * 0.24, 0.32];
     else hand = [sh[0] + 0.06 + side * swing, side * (0.33 + (man ? 0 : 0.02)), sh[2] - 0.5 + Math.abs(swing) * 0.25];
-    // Tool arms are held steadier.
-    if (!man && side === 1) hand = [sh[0] + 0.2 + swing * 0.3, 0.3, sh[2] - 0.34];
+    // The scout holds field glasses to his eyes. Tool arms are held steadier.
+    if (look.kind === 3) hand = [head[0] + 0.2, side * 0.09, head[2] - 0.02];
+    else if (!man && side === 1) hand = [sh[0] + 0.2 + swing * 0.3, 0.3, sh[2] - 0.34];
     const elbow = joint(sh, hand, 0.29, 0.29, [-0.8, side * 0.9, -0.2]);
     rig.use(cloth, 30 + side);
     rig.limb(sh, 0.09, elbow, 0.078);
@@ -332,6 +333,11 @@ function pose(look: Look, facing: number, moving: boolean, frame: number): Mesh 
       if (crouched) crateBoxes(rig, -0.56, 0.68, true);
       else crateBoxes(rig, -0.36, 0.9, false);
     }
+  } else if (look.kind === 3) {
+    rig.use('coatIn', 45);
+    for (const s of [-1, 1]) rig.limb([head[0] + 0.12, s * 0.055, head[2] + 0.02], 0.045, [head[0] + 0.33, s * 0.065, head[2]], 0.06);
+    rig.use('glass', 46);
+    for (const s of [-1, 1]) rig.ball([head[0] + 0.38, s * 0.065, head[2]], 0.03, 0.045, 0.045);
   } else {
     const h = hands[1];
     rig.use(look.kind === 2 ? 'wood' : 'steel', 45);
@@ -517,9 +523,10 @@ export function figureSprite(look: Look, facing: number, moving: boolean, frame:
 export function* bakeAll(): Generator<void> {
   const looks: Look[] = [];
   for (const loaded of [false, true]) for (const crouched of [false, true]) looks.push({ kind: 'man', crouched, loaded });
-  for (const kind of [0, 1, 2] as const) looks.push({ kind, crouched: false, loaded: false });
+  for (const kind of [0, 1, 2, 3] as const) looks.push({ kind, crouched: false, loaded: false });
   for (const l of looks) for (let d = 0; d < 8; d++) {
-    for (let f = 0; f < WALK_FRAMES; f++) { figureSprite(l, (d * Math.PI) / 4, true, f); yield; }
+    // Scouts never leave their towers.
+    if (l.kind !== 3) for (let f = 0; f < WALK_FRAMES; f++) { figureSprite(l, (d * Math.PI) / 4, true, f); yield; }
     for (let f = 0; f < IDLE_FRAMES; f++) { figureSprite(l, (d * Math.PI) / 4, false, f); yield; }
   }
 }

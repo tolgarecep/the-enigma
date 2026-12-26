@@ -1,3 +1,4 @@
+import { TUNING } from '../config.ts';
 import type { LevelDef, PropDef } from '../level.ts';
 import { PROP_SHAPES, WALL_HEIGHT, WALL_THICKNESS } from '../sim/world.ts';
 import { hash, noise, rng } from './iso.ts';
@@ -222,7 +223,8 @@ function tree(b: Builder, r: () => number): void {
 
 function prop(base: Mesh, tall: Mesh, d: PropDef, i: number): void {
   const r = rng(i * 97 + 13);
-  const isTall = PROP_SHAPES[d.kind].some((s) => s[4] > 1.7);
+  // A tower keeps its full height even when it hides the man, or its scout would hang in the air.
+  const isTall = d.kind !== 'tower' && PROP_SHAPES[d.kind].some((s) => s[4] > 1.7);
   const b = new Builder(isTall ? tall : base, d.x, d.y, d.turn ?? false);
   const v = d.v ?? 0;
   switch (d.kind) {
@@ -317,6 +319,21 @@ function prop(base: Mesh, tall: Mesh, d: PropDef, i: number): void {
         [[-1.5, -0.45, 0.94], [1.4, -0.48, 1.08], [1.45, 0.42, 1.04], [-1.42, 0.48, 0.92]]);
       b.use('rust');
       for (let k = 0; k < 6; k++) { const y = -0.4 + k * 0.15; b.line([1.4, y, 0.95], [1.65 + r() * 0.25, y + (r() - 0.5) * 0.15, 0.7 + r() * 0.4]); }
+      break;
+    }
+    case 'tower': {
+      // Boarded-in timber tower, with a deck to stand on, a rail, and a ladder up the lit side.
+      const H = TUNING.scout.towerHeight, s = 0.64;
+      b.use('wood').box(-s, -s, 0, s, s, H - 0.12);
+      for (const [x, y] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) b.box(x * 0.66 - 0.06, y * 0.66 - 0.06, 0, x * 0.66 + 0.06, y * 0.66 + 0.06, H);
+      b.use('rust').box(-s - 0.02, -s - 0.02, 1.25, s + 0.02, s + 0.02, 1.95);
+      b.use('paintTeal', TAG_PAINT).box(-0.3, -s - 0.03, 0.5, s + 0.03, s + 0.03, 1.15);
+      b.use('wood').box(-0.8, -0.8, H - 0.12, 0.8, 0.8, H);
+      for (let k = 0; k < 8; k++) b.box(-0.2, 0.7, 0.18 + k * 0.3, 0.24, 0.76, 0.24 + k * 0.3);
+      b.box(-0.26, 0.69, 0, -0.2, 0.78, H + 0.25).box(0.24, 0.69, 0, 0.3, 0.78, H + 0.25);
+      for (const [x, y] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) b.box(x * 0.75 - 0.03, y * 0.75 - 0.03, H, x * 0.75 + 0.03, y * 0.75 + 0.03, H + 0.62);
+      b.box(-0.75, -0.77, H + 0.54, 0.75, -0.73, H + 0.62).box(-0.77, -0.75, H + 0.54, -0.73, 0.75, H + 0.62);
+      b.use('metal').line([0.75, -0.75, H + 0.55], [0.75, 0.75, H + 0.55]);
       break;
     }
     case 'tree':

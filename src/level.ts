@@ -5,7 +5,7 @@
 
 export type PropKind =
   | 'car' | 'bus' | 'rubble' | 'barrier' | 'column' | 'stump' | 'dumpster'
-  | 'shelf' | 'counter' | 'barrels' | 'lamp' | 'slab' | 'tree';
+  | 'shelf' | 'counter' | 'barrels' | 'lamp' | 'slab' | 'tree' | 'tower';
 
 export interface WallDef {
   /** Start of the wall, on its centre line. */
@@ -41,7 +41,9 @@ export interface PatrolPoint {
 }
 
 export interface PatrolDef {
-  outfit: 0 | 1 | 2;
+  outfit: 0 | 1 | 2 | 3;
+  /** Posted on top of the tower at his (single) route point. */
+  scout?: boolean;
   route: PatrolPoint[];
 }
 
@@ -144,6 +146,9 @@ export const LEVEL: LevelDef = {
     // Storage.
     { kind: 'shelf', x: 29.6, y: 3.7 },
     { kind: 'dumpster', x: 30.2, y: 8.0, v: 1 },
+    // Lookout towers.
+    { kind: 'tower', x: 36.4, y: 3.4 },
+    { kind: 'tower', x: 24.1, y: 21.1 },
   ],
 
   signs: [
@@ -183,6 +188,18 @@ export const LEVEL: LevelDef = {
         { x: 31.4, y: 25.4, look: [{ angle: 60, hold: 1.4 }, { angle: 0, hold: 1.4 }] },
         { x: 23.0, y: 25.2, look: [{ angle: 90, hold: 1.4 }] },
       ],
+    },
+    {
+      // Lookout over the storage room and the crate.
+      outfit: 3,
+      scout: true,
+      route: [{ x: 36.4, y: 3.4, look: [{ angle: 160, hold: 3 }, { angle: 90, hold: 2.5 }, { angle: 20, hold: 2.5 }] }],
+    },
+    {
+      // Lookout over the shops, turning between the hall and the street.
+      outfit: 3,
+      scout: true,
+      route: [{ x: 24.1, y: 21.1, look: [{ angle: 245, hold: 2.4 }, { angle: 150, hold: 2.6 }] }],
     },
   ],
 

@@ -1,7 +1,7 @@
 import type { Camera } from '../camera.ts';
 import { TUNING } from '../config.ts';
 import { carriedWeight, type Game } from '../sim/game.ts';
-import { FAN_RAYS, sightFan } from '../sim/sight.ts';
+import { FAN_RAYS, hiddenAt, sightFan, type Viewer } from '../sim/sight.ts';
 import { Backdrop } from './backdrop.ts';
 import { crateSprite, figureSprite, IDLE_FRAMES, strideLength, WALK_FRAMES, type Look, type Sprite } from './figure.ts';
 import { GLYPHS, textWidth } from './font.ts';
@@ -16,6 +16,8 @@ export interface Frame { man: Pose; enemies: Pose[] }
 interface Actor {
   sprite: Sprite;
   x: number; y: number;
+  /** Height he stands at. */
+  up: number;
   sx: number; sy: number;
   who: 'man' | 'enemy' | 'crate';
 }
@@ -103,18 +105,18 @@ export class Renderer {
 
     const loaded = s.items.some((i) => i.carried);
     const actors: Actor[] = [];
-    const add = (sprite: Sprite, x: number, y: number, who: Actor['who']) => {
-      actors.push({ sprite, x, y, who, sx: snap(isoX(x, y)) - cam.x, sy: snap(isoY(x, y)) - cam.y });
+    const add = (sprite: Sprite, x: number, y: number, who: Actor['who'], up = 0) => {
+      actors.push({ sprite, x, y, up, who, sx: snap(isoX(x, y)) - cam.x, sy: snap(isoY(x, y, up)) - cam.y });
     };
-    const figure = (look: Look, facing: number, speed: number, pose: Pose, n: number, who: Actor['who']) => {
+    const figure = (look: Look, facing: number, speed: number, pose: Pose, n: number, who: Actor['who'], up = 0) => {
       const gait = (this.gaits[n] ??= new Gait());
       const f = gait.frame(pose.walked, strideLength(look));
       const moving = speed > 0.12;
-      add(figureSprite(look, facing, moving, moving ? f : Math.floor(now * 2.2 + n * 1.3) % IDLE_FRAMES), pose.x, pose.y, who);
+      add(figureSprite(look, facing, moving, moving ? f : Math.floor(now * 2.2 + n * 1.3) % IDLE_FRAMES), pose.x, pose.y, who, up);
     };
     figure({ kind: 'man', crouched: p.crouched || p.lifting > 0, loaded: loaded && p.lifting < TUNING.player.liftTime * 0.45 },
       p.facing, p.speed, frame.man, 0, 'man');
-    s.enemies.forEach((e, i) => figure({ kind: e.def.outfit, crouched: false, loaded: false }, e.facing, e.speed, frame.enemies[i], i + 1, 'enemy'));
+    s.enemies.forEach((e, i) => figure({ kind: e.def.outfit, crouched: false, loaded: false }, e.facing, e.speed, frame.enemies[i], i + 1, 'enemy', e.z));
     const man = actors[0];
     const lifting = p.lifting >= TUNING.player.liftTime * 0.45;
     for (const i of s.items) if (!i.carried || lifting) add(this.crate, i.x, i.y, 'crate');
@@ -122,7 +124,7 @@ export class Renderer {
     this.updateWindow(man, dt);
     this.drawWorld(man);
     for (const a of actors) this.castShadow(a);
-    s.enemies.forEach((e, i) => this.viewCone({ x: frame.enemies[i].x, y: frame.enemies[i].y, facing: e.facing }, e.suspicion > 0, game));
+    s.enemies.forEach((e, i) => this.viewCone({ x: frame.enemies[i].x, y: frame.enemies[i].y, facing: e.facing, vision: e.vision }, e.suspicion > 0, game));
     this.exitMark(game, loaded, now);
 
     const over = s.phase !== 'playing';
@@ -139,7 +141,7 @@ export class Renderer {
   /** Is anyone near enough for hiding to matter? */
   private threatened(game: Game): boolean {
     const { player, enemies } = game.state;
-    return enemies.some((e) => Math.hypot(e.x - player.x, e.y - player.y) < TUNING.enemy.viewDistance * 1.35);
+    return enemies.some((e) => Math.hypot(e.x - player.x, e.y - player.y) < e.vision.range * 1.35);
   }
 
   /** Opens a window through tall things when they cover him, closes it when they no longer do. */
@@ -196,15 +198,18 @@ export class Renderer {
   private castShadow(a: Actor): void {
     const { vw, vh, cam, idx, dark, depth, z } = this;
     const { cast } = a.sprite;
-    const x0 = Math.max(0, a.sx + cast.x - 2), x1 = Math.min(vw, a.sx + cast.x + cast.w + 2);
-    const y0 = Math.max(0, a.sy + cast.y - 50), y1 = Math.min(vh, a.sy + cast.y + cast.h);
+    // From up on a tower it falls well below and beyond where he stands.
+    const reach = a.up / SUN.z;
+    const fx = isoX(-SUN.x * reach, -SUN.y * reach), fy = isoY(-SUN.x * reach, -SUN.y * reach) + a.up * TZ;
+    const x0 = Math.max(0, a.sx + cast.x - 2), x1 = Math.min(vw, Math.ceil(a.sx + cast.x + cast.w + 2 + fx));
+    const y0 = Math.max(0, a.sy + cast.y - 50), y1 = Math.min(vh, Math.ceil(a.sy + cast.y + cast.h + fy));
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
       const k = y * vw + x;
       if (depth[k] < -1e8 || idx[k] === dark[k]) continue;
       let mx = x - a.sx - cast.x, my = y - a.sy - cast.y;
-      const h = z[k];
-      if (h > 0.01) {
-        // Follow the sunbeam from this pixel down to the ground and look there instead.
+      const h = z[k] - a.up;
+      if (Math.abs(h) > 0.01) {
+        // Follow the sunbeam from this pixel to the level he stands on and look there instead.
         const t = h / SUN.z, u = (x + cam.x + 0.5) / TX;
         const wx = (depth[k] + u) / 2, wy = (depth[k] - u) / 2;
         if ((wx - a.x) * SUN.x + (wy - a.y) * SUN.y > 0.35) continue;
@@ -217,9 +222,9 @@ export class Renderer {
   }
 
   /** Paints what an enemy sees on the ground, using the same ray fan the sight rules describe. */
-  private viewCone(v: { x: number; y: number; facing: number }, alert: boolean, game: Game): void {
+  private viewCone(v: Viewer, alert: boolean, game: Game): void {
     const { vw, vh, cam, depth, floor, mark } = this;
-    const R = TUNING.enemy.viewDistance;
+    const R = v.vision.range;
     const sx = isoX(v.x, v.y) - cam.x, sy = isoY(v.x, v.y) - cam.y, rx = R * Math.SQRT2 * TX, ry = R * Math.SQRT2 * TY;
     if (sx + rx < 0 || sx - rx > vw || sy + ry < 0 || sy - ry > vh) return;
     const fan = sightFan(v, game.solids);
@@ -238,11 +243,10 @@ export class Renderer {
       let a = Math.atan2(dy, dx) - fan.start;
       a -= Math.PI * 2 * Math.floor((a + Math.PI) / (Math.PI * 2));
       const i = Math.round(a / fan.step);
-      if (i < 0 || i >= FAN_RAYS || d >= fan.reach[i]) continue;
+      if (i < 0 || i >= FAN_RAYS ) continue;
+      const low = hiddenAt(fan.crouched[i], d);
+      if (low && hiddenAt(fan.standing[i], d)) continue;
       if (d > R - 0.1 || a * d < 0.07 || (width - a) * d < 0.07) { mark[k] = line; continue; }
-      const h = fan.hidden[i];
-      let low = false;
-      for (let q = 0; q < h.length; q += 2) if (d > h[q] && d < h[q + 1]) { low = true; break; }
       // Ground that is only safe crouched is hatched. The hatch is fixed to the world, not the screen.
       if (!low) { if (mark[k] !== line) mark[k] = fill; } else if (((x + cam.x) + 2 * (y + cam.y)) % 6 === 0 && !mark[k]) mark[k] = fill;
     }
@@ -270,7 +274,7 @@ export class Renderer {
     const table = hidden ? TINT.hidden : PLAIN;
     // Sunlight is tested up his height, so he passes into shadow from the feet up.
     const sunlit: boolean[] = [];
-    for (let i = 0; i < 14; i++) sunlit.push(world.sun.lit(a.x, a.y, 0.1 + i * 0.2, 0.02));
+    for (let i = 0; i < 14; i++) sunlit.push(world.sun.lit(a.x, a.y, a.up + 0.1 + i * 0.2, 0.02));
     for (let y = 0; y < s.h; y++) {
       const Y = a.sy + s.y + y;
       if (Y < 0 || Y >= vh) continue;
@@ -335,7 +339,7 @@ export class Renderer {
     // Suspicion over each enemy.
     s.enemies.forEach((e, i) => {
       const f = frame.enemies[i];
-      const x = snap(isoX(f.x, f.y)) - cam.x, y = snap(isoY(f.x, f.y)) - cam.y - 52;
+      const x = snap(isoX(f.x, f.y)) - cam.x, y = snap(isoY(f.x, f.y, e.z)) - cam.y - 52;
       const full = Math.round(e.suspicion * 13);
       this.rect(x - 8, y - 1, 17, 6, C.outline);
       this.rect(x - 7, y, 15, 4, e.suspicion > 0 ? C.dim : C.shadow);

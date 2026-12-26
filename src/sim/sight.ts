@@ -47,65 +47,87 @@ export function clearLine(
   return true;
 }
 
-export interface Viewer { x: number; y: number; facing: number }
+export interface Vision {
+  /** Height of the eyes above the ground. */
+  eye: number;
+  range: number;
+  /** Full width of the cone, in degrees. */
+  angle: number;
+}
+
+export interface Viewer { x: number; y: number; facing: number; vision: Vision }
+
+/** Eyes of a man on the ground, and of a scout on his tower. */
+export const GROUND_VISION: Vision = {
+  eye: TUNING.enemy.eyeHeight, range: TUNING.enemy.viewDistance, angle: TUNING.enemy.viewAngle,
+};
+export const SCOUT_VISION: Vision = {
+  eye: TUNING.scout.towerHeight + TUNING.enemy.eyeHeight, range: TUNING.scout.viewDistance, angle: TUNING.scout.viewAngle,
+};
 
 export function inCone(v: Viewer, x: number, y: number): boolean {
   const dx = x - v.x, dy = y - v.y;
   const d = Math.hypot(dx, dy);
-  if (d > TUNING.enemy.viewDistance) return false;
+  if (d > v.vision.range) return false;
   if (d < 1e-6) return true;
-  return Math.abs(angleDiff(v.facing, Math.atan2(dy, dx))) <= (TUNING.enemy.viewAngle * DEG) / 2;
+  return Math.abs(angleDiff(v.facing, Math.atan2(dy, dx))) <= (v.vision.angle * DEG) / 2;
 }
 
 /** Can this viewer's eyes reach a point at the given height above (x, y)? Ignores facing. */
 export function hasLine(v: Viewer, x: number, y: number, height: number, solids: Solid[]): boolean {
-  return clearLine(v.x, v.y, TUNING.enemy.eyeHeight, x, y, height, solids);
+  return clearLine(v.x, v.y, v.vision.eye, x, y, height, solids);
 }
 
 /**
- * The same sight test, laid out as a fan of rays so it can be drawn on the ground.
- * For every ray: how far he sees a standing man, and the stretches where a crouched one is hidden.
+ * The same sight test, laid out as a fan of rays so it can be drawn on the ground. Each ray lists
+ * the stretches [from, to, from, to, ...] where a standing man, and a crouched one, is hidden.
  */
 export interface SightFan {
   start: number;
   step: number;
-  reach: Float32Array;
-  /** Pairs [from, to] of distances hidden for a crouched man. */
-  hidden: number[][];
+  standing: number[][];
+  crouched: number[][];
 }
 
 export const FAN_RAYS = 160;
 
+export const hiddenAt = (spans: number[], d: number): boolean => {
+  for (let i = 0; i < spans.length; i += 2) if (d > spans[i] && d < spans[i + 1]) return true;
+  return false;
+};
+
 export function sightFan(v: Viewer, solids: Solid[]): SightFan {
-  const { viewAngle, viewDistance, eyeHeight } = TUNING.enemy;
+  const { eye, range, angle } = v.vision;
   const { standHeight, crouchHeight } = TUNING.player;
-  const step = (viewAngle * DEG) / (FAN_RAYS - 1);
-  const start = v.facing - (viewAngle * DEG) / 2;
-  const reach = new Float32Array(FAN_RAYS);
-  const hidden: number[][] = [];
+  const step = (angle * DEG) / (FAN_RAYS - 1);
+  const start = v.facing - (angle * DEG) / 2;
+  const standing: number[][] = [], crouched: number[][] = [];
   const near = solids.filter((s) =>
-    s.z0 < crouchHeight &&
-    s.x1 > v.x - viewDistance && s.x0 < v.x + viewDistance &&
-    s.y1 > v.y - viewDistance && s.y0 < v.y + viewDistance);
+    s.z0 < eye &&
+    s.x1 > v.x - range && s.x0 < v.x + range &&
+    s.y1 > v.y - range && s.y0 < v.y + range);
   for (let i = 0; i < FAN_RAYS; i++) {
     const a = start + i * step;
     const dx = Math.cos(a), dy = Math.sin(a);
-    let max: number = viewDistance;
-    const h: number[] = [];
+    const up: number[] = [], low: number[] = [];
     for (const s of near) {
       const t = span(v.x, v.y, dx, dy, s);
       if (!t || t[1] <= 0) continue;
       const t0 = Math.max(0, t[0]);
-      if (t0 >= viewDistance) continue;
-      // A sight line dropping from the eye to a target at distance D passes the far edge of the
-      // solid at eye - (eye - target) * t1 / D. It is blocked while that is below the top.
-      const until = (target: number) =>
-        s.z1 >= eyeHeight ? Infinity : (t[1] * (eyeHeight - target)) / (eyeHeight - s.z1);
-      if (until(standHeight) > viewDistance) max = Math.min(max, t0);
-      h.push(t0, Math.max(t[1], until(crouchHeight)));
+      if (t0 >= range) continue;
+      // A sight line dropping from the eye to a target at distance D is eye - (eye - target) * t / D
+      // high at t. It hits the solid if it leaves below the top, having entered above the underside.
+      const add = (list: number[], target: number) => {
+        const drop = eye - target;
+        const from = Math.max(t0, (t0 * drop) / (eye - s.z0));
+        const to = s.z1 >= eye ? Infinity : (t[1] * drop) / (eye - s.z1);
+        if (to > from) list.push(from, to);
+      };
+      add(up, standHeight);
+      add(low, crouchHeight);
     }
-    reach[i] = max;
-    hidden.push(h);
+    standing.push(up);
+    crouched.push(low);
   }
-  return { start, step, reach, hidden };
+  return { start, step, standing, crouched };
 }
