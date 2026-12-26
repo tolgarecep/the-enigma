@@ -1,6 +1,6 @@
 import type { Camera } from '../camera.ts';
 import { TUNING } from '../config.ts';
-import { carriedWeight, type Game } from '../sim/game.ts';
+import { carriedWeight, isLow, type Game } from '../sim/game.ts';
 import { FAN_RAYS, hiddenAt, sightFan, type Viewer } from '../sim/sight.ts';
 import { Backdrop } from './backdrop.ts';
 import { crateSprite, figureSprite, IDLE_FRAMES, strideLength, WALK_FRAMES, type Look, type Sprite } from './figure.ts';
@@ -58,6 +58,8 @@ export class Renderer {
   private gaits: Gait[] = [];
   private window = 0;
   private lastTime = 0;
+  /** Seconds since the crate went on his back, for the first hint. */
+  private carriedFor = 0;
 
   constructor(canvas: HTMLCanvasElement, world: WorldArt, cam: Camera) {
     this.canvas = canvas;
@@ -95,6 +97,7 @@ export class Renderer {
   reset(): void {
     this.gaits = [];
     this.window = 0;
+    this.carriedFor = 0;
   }
 
   draw(game: Game, frame: Frame, now: number): void {
@@ -104,6 +107,7 @@ export class Renderer {
     this.lastTime = now;
 
     const loaded = s.items.some((i) => i.carried);
+    this.carriedFor = loaded ? this.carriedFor + dt : 0;
     const actors: Actor[] = [];
     const add = (sprite: Sprite, x: number, y: number, who: Actor['who'], up = 0) => {
       actors.push({ sprite, x, y, up, who, sx: snap(isoX(x, y)) - cam.x, sy: snap(isoY(x, y, up)) - cam.y });
@@ -114,7 +118,8 @@ export class Renderer {
       const moving = speed > 0.12;
       add(figureSprite(look, facing, moving, moving ? f : Math.floor(now * 2.2 + n * 1.3) % IDLE_FRAMES), pose.x, pose.y, who, up);
     };
-    figure({ kind: 'man', crouched: p.crouched || p.lifting > 0, loaded: loaded && p.lifting < TUNING.player.liftTime * 0.45 },
+    figure({ kind: 'man', crouched: isLow(p), loaded: loaded && p.lifting < TUNING.player.liftTime * 0.45,
+      tilt: Math.sign(p.tip) * (Math.abs(p.tip) > 0.55 ? 2 : Math.abs(p.tip) > 0.2 ? 1 : 0) || 0 },
       p.facing, p.speed, frame.man, 0, 'man');
     s.enemies.forEach((e, i) => figure({ kind: e.def.outfit, crouched: false, loaded: false }, e.facing, e.speed, frame.enemies[i], i + 1, 'enemy', e.z));
     const man = actors[0];
@@ -331,6 +336,23 @@ export class Renderer {
     rows.forEach((r, j) => [...r].forEach((ch, i) => { if (ch !== ' ') this.dot(x + i, y + j, colors[ch]); }));
   }
 
+  /** The load's balance, at his feet. Left end is his left; the key to press lights up. */
+  private balanceBar(man: Actor, tip: number, down: boolean, now: number): void {
+    const x = man.sx, y = man.sy + 10, half = 17;
+    const hot = Math.abs(tip) > 0.55 || down ? C.red : Math.abs(tip) > 0.2 ? C.amber : C.tealBright;
+    this.rect(x - half - 1, y, half * 2 + 3, 5, C.outline);
+    this.rect(x - half, y + 1, half * 2 + 1, 3, C.shadow);
+    this.rect(x, y + 1, 1, 3, C.dim);
+    if (!down || now % 0.3 < 0.15) this.rect(x + Math.round(tip * (half - 1)) - 1, y - 1, 3, 7, down ? C.red : hot);
+    for (const [key, side] of [['Q', -1], ['E', 1]] as const) {
+      const wanted = !down && tip * side < -0.2;
+      const kx = x + side * (half + 7) - 2;
+      this.rect(kx - 2, y - 3, 9, 11, C.outline);
+      if (wanted) this.rect(kx - 1, y - 2, 7, 9, hot);
+      GLYPHS[key].forEach((r, j) => [...r].forEach((c, i) => { if (c === '#') this.dot(kx + i, y - 1 + j, wanted ? C.outline : C.dim); }));
+    }
+  }
+
   private interface(game: Game, actors: Actor[], man: Actor, frame: Frame, now: number): void {
     const { vw, vh, cam } = this;
     const s = game.state, p = s.player;
@@ -355,7 +377,7 @@ export class Renderer {
 
     // An eye over the man: shut when nobody could see him, open when somebody could, red when seen.
     if (s.phase === 'playing' && this.threatened(game)) {
-      const low = p.crouched || p.lifting > 0;
+      const low = isLow(p);
       const x = man.sx - 5, y = man.sy - (low ? 36 : 52) - (kg > 0 && !low ? 5 : 0);
       if (p.cover === 'hidden') {
         this.art(['           ', ' oo     oo ', 'o##ooooo##o', ' oo#####oo ', ' o#o#o#o#o ', '  o o o o  '], x, y, { o: C.outline, '#': C.tealBright });
@@ -379,6 +401,8 @@ export class Renderer {
       }
     }
 
+    if (kg > 0 && s.phase === 'playing' && p.lifting <= 0) this.balanceBar(man, p.tip, p.stumbling > 0, now);
+
     // Load, bottom right.
     const label = `${kg} KG`;
     const bx = vw - 58;
@@ -390,7 +414,7 @@ export class Renderer {
 
     // Controls, bottom left.
     let x = 8;
-    for (const [key, what] of [['WASD', 'MOVE'], ['SHIFT', 'CROUCH'], ['E', 'LIFT'], ['R', 'RESTART']]) {
+    for (const [key, what] of [['WASD', 'MOVE'], ['SHIFT', 'CROUCH'], kg > 0 ? ['Q/E', 'BALANCE'] : ['E', 'LIFT'], ['R', 'RESTART']]) {
       this.text(key, x, vh - 14, C.text);
       x += textWidth(key) + 5;
       this.text(what, x, vh - 14, C.soft);
@@ -400,6 +424,10 @@ export class Renderer {
     const centre = (t: string, y: number, c: number) => this.text(t, (vw - textWidth(t)) >> 1, y, c);
     if (s.phase === 'playing') {
       if (kg === 0 && s.time < 6) centre('FIND THE CRATE. BRING IT BACK HERE.', 14, C.text);
+      if (kg > 0 && this.carriedFor < 6) {
+        centre('TURNING TIPS THE LOAD.', 14, C.text);
+        centre('LEAN INTO THE TURN: Q LEFT - E RIGHT', 25, C.text);
+      }
       return;
     }
     const caught = s.phase === 'caught';

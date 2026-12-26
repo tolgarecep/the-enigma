@@ -17,6 +17,8 @@ export interface Look {
   crouched: boolean;
   /** Something heavy is strapped to the pack. */
   loaded: boolean;
+  /** How far the load leans, in steps from -2 (his left) to 2 (his right). */
+  tilt?: number;
 }
 
 /** Ground covered by one full walk cycle (two steps). Feet stay planted because of this. */
@@ -49,18 +51,24 @@ class Rig {
   hip: V3 = [0, 0, 0];
   private lc = 1;
   private ls = 0;
+  /** Sideways lean, about the hips. */
+  private rc = 1;
+  private rs = 0;
 
   constructor(facing: number) {
     this.cos = Math.cos(facing);
     this.sin = Math.sin(facing);
   }
-  setTorso(hip: V3, lean: number): void {
+  setTorso(hip: V3, lean: number, roll: number): void {
+    this.rc = Math.cos(roll);
+    this.rs = Math.sin(roll);
     this.hip = hip;
     this.lc = Math.cos(lean);
     this.ls = Math.sin(lean);
   }
   /** Torso coordinates (measured from the hip) to body coordinates. */
   torso(f: number, r: number, u: number): V3 {
+    [r, u] = [r * this.rc + u * this.rs, u * this.rc - r * this.rs];
     return [this.hip[0] + f * this.lc + u * this.ls, this.hip[1] + r, this.hip[2] + u * this.lc - f * this.ls];
   }
   world(p: V3): number[] {
@@ -104,7 +112,7 @@ class Rig {
   }
   /** Box in the torso frame, or in the body frame when `upright`. */
   box(f0: number, r0: number, u0: number, f1: number, r1: number, u1: number, upright = false): void {
-    const P = (f: number, r: number, u: number) => this.world(upright ? [f, r, u] : this.torso(f, r, u));
+    const P = (f: number, r: number, u: number) => this.world(upright ? [f, r * this.rc + u * this.rs, u * this.rc - r * this.rs] : this.torso(f, r, u));
     this.mesh.hexa([
       P(f0, r0, u0), P(f1, r0, u0), P(f1, r1, u0), P(f0, r1, u0),
       P(f0, r0, u1), P(f1, r0, u1), P(f1, r1, u1), P(f0, r1, u1),
@@ -150,7 +158,7 @@ function pose(look: Look, facing: number, moving: boolean, frame: number): Mesh 
   const hipZ = (crouched ? 0.37 : loaded ? 0.86 : 0.9) - bob - (moving ? 0 : sway * 0.006);
   const hipF = crouched ? -0.2 : loaded ? -0.08 : -0.01;
   const lean = crouched ? 0.92 : moving ? (loaded ? 0.3 : 0.12) : loaded ? 0.2 : 0.02;
-  rig.setTorso([hipF, moving ? Math.sin(p * TAU) * 0.015 : 0, hipZ], lean);
+  rig.setTorso([hipF, moving ? Math.sin(p * TAU) * 0.015 : 0, hipZ], lean, (look.tilt ?? 0) * (crouched ? 0.12 : 0.17));
   const spread = crouched ? 0.14 : 0.1;
 
   const legs: [number, number[]][] = [[-1, fl], [1, fr]];
@@ -513,7 +521,7 @@ const cache = new Map<string, Sprite>();
 
 export function figureSprite(look: Look, facing: number, moving: boolean, frame: number): Sprite {
   const dir = ((Math.round(facing / (Math.PI / 4)) % 8) + 8) % 8;
-  const key = `${look.kind}${look.crouched ? 'c' : 's'}${look.loaded ? 'l' : 'u'}${dir}${moving ? 'w' : 'i'}${frame}`;
+  const key = `${look.kind}${look.crouched ? 'c' : 's'}${look.loaded ? 'l' : 'u'}t${look.tilt ?? 0}${dir}${moving ? 'w' : 'i'}${frame}`;
   let s = cache.get(key);
   if (!s) cache.set(key, (s = bake(pose(look, (dir * Math.PI) / 4, moving, frame))));
   return s;
@@ -523,7 +531,10 @@ export function figureSprite(look: Look, facing: number, moving: boolean, frame:
 export function* bakeAll(): Generator<void> {
   const looks: Look[] = [];
   for (const loaded of [false, true]) for (const crouched of [false, true]) looks.push({ kind: 'man', crouched, loaded });
+  const tilted: Look[] = [];
+  for (const tilt of [-1, 1, -2, 2]) for (const crouched of [false, true]) tilted.push({ kind: 'man', crouched, loaded: true, tilt });
   for (const kind of [0, 1, 2, 3] as const) looks.push({ kind, crouched: false, loaded: false });
+  looks.push(...tilted);
   for (const l of looks) for (let d = 0; d < 8; d++) {
     // Scouts never leave their towers.
     if (l.kind !== 3) for (let f = 0; f < WALK_FRAMES; f++) { figureSprite(l, (d * Math.PI) / 4, true, f); yield; }

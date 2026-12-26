@@ -15,6 +15,7 @@ Pushing to `main` publishes the game to https://tolgarecep.github.io/the-enigma/
 | WASD / arrows | Move, relative to the screen |
 | Shift | Crouch. Low cover hides you only while you stay down |
 | E | Lift the crate |
+| Q / E | With the crate on: lean left / right to keep your balance |
 | R | Restart, at any time |
 
 Red ground is what a scavenger sees. Hatched ground is safe if you are crouched. The eye over the
@@ -22,6 +23,10 @@ man is shut when nobody near could see him, open when somebody could, and red wh
 
 Two scouts with field glasses stand on towers, one of them watching the crate. They see over walls,
 so only the ground close behind a wall is hidden from them.
+
+Turning swings the crate outward. Turn left and you have to lean left, turn right and lean right, or
+you go down on one knee for a second. The bar at your feet shows the tip and which key to press.
+Left and right are the man's own. Standing still steadies the load.
 
 ## Where things are
 
