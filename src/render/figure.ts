@@ -515,6 +515,30 @@ export function crateSprite(): Sprite {
   return bake(rig.mesh);
 }
 
+/** What is left of it after one drop too many. */
+export function brokenCrateSprite(): Sprite {
+  const rig = new Rig(Math.PI / 2);
+  // The bottom still holds, with one side standing and the lid thrown clear.
+  rig.use('crate', 50);
+  rig.box(-0.3, -0.36, 0, 0.24, 0.34, 0.07, true);
+  rig.box(-0.32, -0.34, 0.05, -0.25, 0.1, 0.34, true);
+  rig.box(-0.32, 0.1, 0.05, -0.25, 0.3, 0.2, true);
+  rig.use('crateBand', 51);
+  rig.box(-0.34, -0.32, 0, -0.23, -0.22, 0.38, true);
+  rig.box(0.16, 0.2, 0, 0.27, 0.3, 0.16, true);
+  const planks: [V3, V3][] = [
+    [[0.3, -0.5, 0.03], [0.62, 0.02, 0.05]], [[0.1, 0.42, 0.04], [0.5, 0.7, 0.04]],
+    [[-0.5, 0.36, 0.04], [-0.12, 0.6, 0.06]], [[-0.1, -0.3, 0.1], [0.34, 0.1, 0.3]], [[-0.5, -0.62, 0.03], [-0.2, -0.46, 0.05]],
+  ];
+  planks.forEach(([a, b], i) => {
+    rig.use('crate', 53 + i);
+    rig.limb(a, 0.045, b, 0.035);
+  });
+  rig.use('crateMark', 52);
+  rig.box(0.02, -0.12, 0.07, 0.12, 0.14, 0.11, true);
+  return bake(rig.mesh);
+}
+
 // --- Sprite cache -------------------------------------------------------------------------------
 
 const cache = new Map<string, Sprite>();

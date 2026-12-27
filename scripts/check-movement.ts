@@ -1,5 +1,5 @@
 /** Collision, wall sliding, load and camera, checked against the real simulation. Optional argument: random seed. */
-import { isFree } from '../src/sim/world.ts';
+import { isFree, levelDepth, sandHeight } from '../src/sim/world.ts';
 import { TUNING } from '../src/config.ts';
 import { LEVEL } from '../src/level.ts';
 import { Camera } from '../src/camera.ts';
@@ -30,8 +30,9 @@ for (const s of g.solids.filter((q) => q.z0 < 0.5)) {
     p.x = side === 0 ? s.x0 - 0.6 : side === 1 ? s.x1 + 0.6 : (s.x0 + s.x1) / 2;
     p.y = side === 2 ? s.y0 - 0.6 : side === 3 ? s.y1 + 0.6 : (s.y0 + s.y1) / 2;
     // Only start from places he could really be standing.
-    if (overlap() > 0 || p.x < 1 || p.y < 1 || p.x > LEVEL.width - 1 || p.y > LEVEL.height - 1) continue;
+    if (!isFree(p.x, p.y, R, g.solids, LEVEL)) continue;
     for (let i = 0; i < 40; i++) g.step({ ...none, ...dirs[k] }, DT);
+    if (overlap() > 0.01) console.log('  wedged at', p.x.toFixed(2), p.y.toFixed(2));
     worst = Math.max(worst, overlap());
     tries++;
     const at = { ...p };
@@ -54,6 +55,11 @@ g.reset();
 worst = 0;
 let c: Controls = none;
 for (let i = 0; i < 200000; i++) {
+  // Now and then from somewhere new, so the road gets its share.
+  if (i % 1000 === 0) {
+    const p = g.state.player;
+    do { p.x = 1 + rnd() * (LEVEL.width - 2); p.y = 1 + rnd() * (levelDepth(LEVEL) - 2); } while (!isFree(p.x, p.y, R, g.solids, LEVEL));
+  }
   if (i % 25 === 0) c = { ...none, ...dirs[Math.floor(rnd() * 8)], crouch: rnd() < 0.3 };
   g.step(c, DT);
   worst = Math.max(worst, overlap());
@@ -62,7 +68,7 @@ check(worst < 0.01, `never inside anything on a long random walk (deepest ${wors
 
 // The camera must not tremble: turning back twice within a sixth of a second counts as a tremor.
 {
-  const cam = new Camera(LEVEL.width, LEVEL.height);
+  const cam = new Camera(LEVEL);
   let tremors = 0, gap = 0, x = 0, y = 0;
   const last = [{ dir: 0, turned: -99 }, { dir: 0, turned: -99 }];
   g.reset();
@@ -137,11 +143,11 @@ check(loadFactor(34) > loadFactor(68), 'more weight, less speed');
 // Losing his balance throws the crate aside, always somewhere he can walk to and lift it again.
 {
   let drops = 0, bad = 0, near = 9, far = 0, side = 0;
-  for (let n = 0; n < 1500; n++) {
+  for (let n = 0; n < 4000; n++) {
     g.reset();
     const p = g.state.player, crate = g.state.items[0];
     p.x = 1 + rnd() * (LEVEL.width - 2);
-    p.y = 1 + rnd() * (LEVEL.height - 2);
+    p.y = 1 + rnd() * (levelDepth(LEVEL) - 2);
     const { exit } = LEVEL;
     // Carrying it into the exit ends the run, so there is nothing to drop there.
     if (p.x < exit.x1 + 0.5 && p.y > exit.y0 - 0.5 && p.y < exit.y1 + 0.5) continue;
@@ -202,5 +208,77 @@ check(loadFactor(34) > loadFactor(68), 'more weight, less speed');
   check((n.state.phase as string) === 'caught', 'a ghost can catch him');
   n.reset();
   check(n.state.night === 0 && !n.state.nightfall && n.state.enemies.every((q) => q.form === 'man'), 'a restart brings back the day and the men');
+}
+// Every drop is heard and costs the crate health. The third one breaks it and ends the run.
+{
+  const q = new Game(LEVEL);
+  const drop = () => {
+    const { player: p, items: [crate] } = q.state;
+    crate.carried = true;
+    for (let i = 0; i < 300 && crate.carried; i++) q.step({ ...none, leanRight: true }, DT);
+    p.stumbling = 0;
+    for (let i = 0; i < 300 && crate.air > 0; i++) q.step(none, DT);
+  };
+  // The first scavenger just behind a wall from him with his back turned, the rest too far off to hear.
+  const [near, ...rest] = q.state.enemies;
+  Object.assign(q.state.player, { x: 1.5, y: 8 });
+  Object.assign(near, { x: 5.5, y: 8, facing: 0 });
+  drop();
+  const s = q.state, { x, y } = s.items[0];
+  check(s.drops === 1 && s.items[0].health === 2 && s.phase === 'playing', 'a drop costs the crate one of its three lives');
+  const heard = !!near.heard && rest.every((e) => !!e.heard === Math.hypot(e.x - x, e.y - y) <= TUNING.noise.radius) && rest.some((e) => !e.heard);
+  let faced = false, stood = true;
+  const at = near.x;
+  for (let i = 0; i < 600 && near.heard; i++) {
+    Object.assign(s.player, { x: 38, y: 1.2 });
+    for (const e of s.enemies) e.suspicion = 0;
+    q.step(none, DT);
+    const off = near.facing - Math.atan2(y - near.y, x - near.x);
+    faced ||= Math.cos(off) > 0.999;
+    stood &&= near.x === at;
+  }
+  for (let i = 0; i < 240; i++) q.step(none, DT);
+  check(heard && faced && stood && !near.heard && (near.x !== at || near.y !== 8), 'whoever is near enough hears it, stops, looks that way, then walks on');
+  Object.assign(s.player, { x: 1.5, y: 8 });
+  drop();
+  const second = s.phase as string;
+  Object.assign(s.player, { x: 1.5, y: 8 });
+  drop();
+  check(second === 'playing' && s.drops === 3 && (s.phase as string) === 'broken', `the third drop breaks it and ends the run (${s.phase})`);
+  q.reset();
+  check(q.state.phase === 'playing' && q.state.items[0].health === 3 && q.state.drops === 0 && !q.state.noise, 'a restart mends it');
+}
+// The road: sand slows him and rocks the load, and the title comes up once, on the way out.
+{
+  const w = empty();
+  const { road } = LEVEL, dune = road.dunes.reduce((a, b) => (a.h > b.h ? a : b));
+  /** Top speed reached in half a second from here, heading down the road, and the furthest the load tipped. */
+  const walk = (y: number, x: number, steps: number) => {
+    w.reset();
+    const { player: p, items: [crate] } = w.state;
+    Object.assign(p, { x, y, facing: Math.PI * 0.75 });
+    crate.carried = true;
+    let tip = 0;
+    for (let i = 0; i < steps && crate.carried; i++) { w.step({ ...none, left: true }, DT); tip = Math.max(tip, Math.abs(p.tip)); }
+    return { speed: p.speed, tip: crate.carried ? tip : 1 };
+  };
+  const firm = walk(52, 6, 60), up = walk(dune.y - dune.ry * 0.62, dune.x + 1.5, 60), top = walk(dune.y - 0.6, dune.x + 0.6, 40);
+  check(up.speed < firm.speed * 0.6 && top.speed < firm.speed * 0.75, `sand is slow: firm ${firm.speed.toFixed(2)}, climbing a dune ${up.speed.toFixed(2)}, on top ${top.speed.toFixed(2)}`);
+  const steady = walk(50, 8, 180), rocked = walk(dune.y - 2.5, dune.x + 2.5, 180);
+  check(steady.tip < 0.05 && rocked.tip > 0.15, `sand rocks the load (${steady.tip.toFixed(2)} on the road, ${rocked.tip.toFixed(2)} on a dune, walking straight)`);
+  let off = 0;
+  for (let y = 0; y < LEVEL.height; y += 0.5) for (let x = 0; x < LEVEL.width; x += 0.5) off = Math.max(off, sandHeight(LEVEL, x, y));
+  check(off === 0, 'no sand in the ruin');
+  // Unloaded he can wander past without setting it off. Loaded, it runs once and a restart clears it.
+  w.reset();
+  w.state.player.x = 6;
+  w.state.player.y = road.titleAt + 1;
+  w.step(none, DT);
+  const early = w.state.title;
+  w.state.items[0].carried = true;
+  for (let i = 0; i < 120; i++) w.step(none, DT);
+  const running = w.state.title;
+  w.reset();
+  check(early === -1 && Math.abs(running - 2) < 0.05 && w.state.title === -1, 'the title waits for the crate, plays, and a restart clears it');
 }
 process.exit(failed ? 1 : 0);

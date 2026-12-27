@@ -17,12 +17,15 @@ export class Backdrop {
   /** Row of the horizon within every layer. */
   private readonly horizon: number;
   private readonly pad = 90;
-  private readonly sunX: number;
+  private sunX: number;
   /** The same sky after dark. */
   private nightSky!: Uint8Array;
   private night = 0;
+  private readonly home: number;
 
-  constructor(vw: number, vh: number, travel: number) {
+  /** `home` is how far along its travel the camera sits over the block, where the view is composed. */
+  constructor(vw: number, vh: number, travel: number, home: number) {
+    this.home = home;
     this.horizon = Math.round(vh * 0.47) + this.pad;
     this.sunX = Math.round(vw * 0.24);
     const make = (fx: number, fy: number): Layer => {
@@ -36,6 +39,7 @@ export class Backdrop {
     this.mid(make(0.13, 0.11));
     this.far(make(0.07, 0.08));
     this.clouds(make(0.035, 0.05));
+    this.sunX += Math.round(home * 0.02);
     this.sky(make(0.02, 0.05), this.sunX);
   }
 
@@ -154,8 +158,8 @@ export class Backdrop {
   }
 
   /** Keeps the view of the sun open: 0 right in front of it, 1 well to the side. */
-  private clearOfSun(x: number): number {
-    return Math.min(1, Math.max(0, (Math.abs(x - this.sunX) - 16) / 34));
+  private clearOfSun(x: number, l: Layer): number {
+    return Math.min(1, Math.max(0, (Math.abs(x - this.sunX - this.home * l.fx) - 16) / 34));
   }
 
   /** Mist gathering at the foot of a layer. */
@@ -172,7 +176,7 @@ export class Backdrop {
     const H = this.horizon, r = rng(31);
     for (let x = -10; x < l.w;) {
       const w = 7 + Math.floor(r() * 13), centre = Math.sin(x / 60) * 14;
-      this.tower(l, x, w, Math.round(H - 14 - (r() * 38 + centre) * (0.35 + 0.65 * this.clearOfSun(x + w / 2))), C.far, 500 + x, { cell: 3, shell: r() < 0.3 ? 0.35 : 0 });
+      this.tower(l, x, w, Math.round(H - 14 - (r() * 38 + centre) * (0.35 + 0.65 * this.clearOfSun(x + w / 2, l))), C.far, 500 + x, { cell: 3, shell: r() < 0.3 ? 0.35 : 0 });
       x += w + Math.floor(r() * 7) - 1;
     }
     this.haze(l, H - 16, 30, [C.far[2], C.sky[7]]);
@@ -183,12 +187,12 @@ export class Backdrop {
     for (let x = -14; x < l.w;) {
       const w = 13 + Math.floor(r() * 20);
       const tall = r() < 0.36;
-      const y = Math.round(H - 14 - (r() * 26 + (tall ? 38 : 0)) * this.clearOfSun(x + w / 2));
+      const y = Math.round(H - 14 - (r() * 26 + (tall ? 38 : 0)) * this.clearOfSun(x + w / 2, l));
       this.tower(l, x, w, y, C.mid, 900 + x, { cell: 4, lean: r() < 0.16 ? (r() - 0.5) * 0.36 : 0 });
       x += w + Math.floor(r() * 24);
     }
     // A tower crane, frozen mid-swing.
-    const cx = Math.min(l.w - 60, 258), top = H - 92;
+    const cx = Math.min(l.w - 60, 258 + Math.round(this.home * l.fx)), top = H - 92;
     const dot = (x: number, y: number, c = C.mid[0]) => { if (x >= 0 && x < l.w && y >= 0) l.px[Math.round(y) * l.w + Math.round(x)] = c; };
     for (let y = top; y < H; y++) { dot(cx, y, C.mid[2]); dot(cx + 3, y); dot(cx + 1 + ((y >> 1) & 1), y); }
     for (let i = -16; i < 52; i++) { dot(cx + i, top + 3); if (i > 0) { dot(cx + i, top + 0 + Math.floor(i / 26)); if (i % 3 === 0) { dot(cx + i, top + 1); dot(cx + i + 1, top + 2); } } }

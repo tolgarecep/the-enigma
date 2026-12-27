@@ -1,12 +1,15 @@
 import type { Camera } from '../camera.ts';
 import { TUNING } from '../config.ts';
 import { carriedWeight, isLow, type Game } from '../sim/game.ts';
+import { rainAt, sandHeight } from '../sim/world.ts';
 import { FAN_RAYS, hiddenAt, sightFan, type Viewer } from '../sim/sight.ts';
 import { Backdrop } from './backdrop.ts';
-import { crateSprite, figureSprite, IDLE_FRAMES, strideLength, WALK_FRAMES, type Look, type Sprite } from './figure.ts';
+import { brokenCrateSprite, crateSprite, figureSprite, IDLE_FRAMES, strideLength, WALK_FRAMES, type Look, type Sprite } from './figure.ts';
 import { GLYPHS, textWidth } from './font.ts';
 import { bayer, hash, isoX, isoY, snap, SUN, TX, TY, TZ } from './iso.ts';
 import { C, GHOSTLY, MARK, MOONLIT, PALETTE, tablesFor, type Tables } from './palette.ts';
+import { drawTitle, TITLE_LENGTH } from './title.ts';
+import { rain, splashes } from './weather.ts';
 import type { WorldArt } from './worldArt.ts';
 
 /** Where one person is to be drawn: positions already interpolated between simulation steps. */
@@ -57,12 +60,15 @@ export class Renderer {
   private z!: Float32Array;
   private backdrop!: Backdrop;
   private readonly crate = crateSprite();
+  private readonly brokenCrate = brokenCrateSprite();
   private gaits: Gait[] = [];
   private window = 0;
   private lastTime = 0;
   /** Seconds since the crate went on his back, for the first hint. */
   private carriedFor = 0;
   private darkFor = 0;
+  /** Seconds since he first carried it onto sand. */
+  private sandFor = 0;
   private tables: Tables = tablesFor(0);
   /** Sunlight only reaches things higher than this. It climbs as the sun sinks. */
   private sunLine = -99;
@@ -99,14 +105,14 @@ export class Renderer {
     this.floor = new Uint8Array(n);
     this.depth = new Float32Array(n);
     this.z = new Float32Array(n);
-    this.backdrop = new Backdrop(vw, vh, this.cam.travel(vw));
+    this.backdrop = new Backdrop(vw, vh, this.cam.travel(vw), this.cam.home.x - this.cam.minX);
   }
 
   /** Forget walk cycles and the see-through window. */
   reset(): void {
     this.gaits = [];
     this.window = 0;
-    this.carriedFor = this.darkFor = 0;
+    this.carriedFor = this.darkFor = this.sandFor = 0;
   }
 
   draw(game: Game, frame: Frame, now: number): void {
@@ -121,6 +127,9 @@ export class Renderer {
     this.sunLine = s.night > 0 ? s.night * 6.5 - 0.6 : -99;
     this.moonlight = Math.max(0, (s.night - 0.7) / 0.3);
     this.carriedFor = loaded ? this.carriedFor + dt : 0;
+    if (this.sandFor > 0 || (loaded && p.sand > 0.4)) this.sandFor += dt;
+    const wet = rainAt(game.level, frame.man.y);
+    const ground = (x: number, y: number) => sandHeight(game.level, x, y);
     const actors: Actor[] = [];
     const add = (sprite: Sprite, x: number, y: number, who: Actor['who'], up = 0) => {
       actors.push({ sprite, x, y, up, who, solid: 1, ghost: false, sx: snap(isoX(x, y)) - cam.x, sy: snap(isoY(x, y, up)) - cam.y });
@@ -133,7 +142,7 @@ export class Renderer {
     };
     figure({ kind: 'man', crouched: isLow(p), loaded: loaded && p.lifting < TUNING.player.liftTime * 0.45,
       tilt: Math.sign(p.tip) * (Math.abs(p.tip) > 0.55 ? 2 : Math.abs(p.tip) > 0.2 ? 1 : 0) || 0 },
-      p.facing, p.speed, frame.man, 0, 'man');
+      p.facing, p.speed, frame.man, 0, 'man', ground(frame.man.x, frame.man.y));
     s.enemies.forEach((e, i) => figure({ kind: e.def.outfit, crouched: false, loaded: false }, e.facing, e.form === 'man' ? e.speed : 0, frame.enemies[i], i + 1, 'enemy',
       e.z + (e.form === 'man' ? 0 : s.night * (0.16 + Math.sin(now * 1.7 + i * 2) * 0.06))));
     s.enemies.forEach((e, i) => {
@@ -149,23 +158,29 @@ export class Renderer {
       if (i.carried && !lifting) continue;
       // Thrown: off his shoulders, up a little, and down.
       const f = 1 - i.air / TUNING.balance.throwTime;
-      add(this.crate, i.fromX + (i.x - i.fromX) * f, i.fromY + (i.y - i.fromY) * f, 'crate', i.air > 0 ? 1.5 * (1 - f) + 1.8 * f * (1 - f) : 0);
+      const x = i.fromX + (i.x - i.fromX) * f, y = i.fromY + (i.y - i.fromY) * f;
+      add(i.health > 0 ? this.crate : this.brokenCrate, x, y, 'crate', ground(x, y) + (i.air > 0 ? 1.5 * (1 - f) + 1.8 * f * (1 - f) : 0));
     }
 
     this.updateWindow(man, dt);
     this.drawWorld(man, s.night);
     for (const a of actors) if (!a.ghost) this.castShadow(a);
     s.enemies.forEach((e, i) => e.form !== 'changing' && this.viewCone({ x: frame.enemies[i].x, y: frame.enemies[i].y, facing: e.facing, vision: e.vision }, e.suspicion > 0, e.form === 'ghost', game));
+    this.noiseRing(game);
     this.exitMark(game, loaded, now);
 
     const over = s.phase !== 'playing';
     for (let k = 0; k < out.length; k++) out[k] = this.tables.marks[this.mark[k] + this.moon[k]][this.idx[k]];
     if (over) for (let k = 0; k < out.length; k++) out[k] = this.tables.fade[this.idx[k]];
 
+    const view = { out, vw: this.vw, vh: this.vh, camX: cam.x, camY: cam.y };
+    if (wet > 0 && !over) splashes(view, this.floor, wet, now);
     actors.sort((a, b) => a.x + a.y - b.x - b.y);
     for (const a of actors) this.drawActor(a, a.who === 'man' && p.cover === 'hidden' && this.threatened(game) && !over);
     this.dust(now);
+    if (wet > 0 && !over) rain(view, wet, now);
     this.interface(game, actors, man, frame, now);
+    if (!over) drawTitle(out, this.vw, this.vh, s.title);
     this.ctx.putImageData(this.image, 0, 0);
   }
 
@@ -195,7 +210,7 @@ export class Renderer {
   private drawWorld(man: Actor, night: number): void {
     const { world, cam, vw, vh, idx, dark, depth, z, floor, backdrop, moon, moonlight } = this;
     const { full, cut } = world;
-    backdrop.aim(cam.x - cam.minX, cam.y + vh / 2 - cam.midY, night);
+    backdrop.aim(cam.x - cam.minX, Math.min(cam.y + vh / 2 - cam.home.y, 270), night);
     this.mark.fill(0);
     const R = this.window, front = man.x + man.y + 0.35, cx = man.sx, cy = man.sy - 16;
     for (let y = 0; y < vh; y++) {
@@ -292,6 +307,27 @@ export class Renderer {
     }
   }
 
+  /** The sound of a drop running out over the ground, as far as it can be heard. */
+  private noiseRing(game: Game): void {
+    const { noise } = game.state, life = 0.55;
+    if (!noise || noise.age > life) return;
+    const { vw, vh, cam, depth, floor, mark } = this;
+    const R = TUNING.noise.radius, t = noise.age / life, r = R * (1 - (1 - t) ** 2);
+    const sx = isoX(noise.x, noise.y) - cam.x, sy = isoY(noise.x, noise.y) - cam.y, rx = r * Math.SQRT2 * TX, ry = r * Math.SQRT2 * TY;
+    for (let y = Math.max(0, Math.floor(sy - ry)); y < Math.min(vh, sy + ry + 1); y++) {
+      for (let x = Math.max(0, Math.floor(sx - rx)); x < Math.min(vw, sx + rx + 1); x++) {
+        const k = y * vw + x;
+        if (!floor[k]) continue;
+        const u = (x + cam.x + 0.5) / TX;
+        const d = Math.hypot((depth[k] + u) / 2 - noise.x, (depth[k] - u) / 2 - noise.y);
+        // A crisp front with a tail that breaks up behind it, all of it thinning as it goes.
+        if (d > r || d < r - 0.9) continue;
+        const strength = d > r - 0.13 ? 1.4 - t * 0.7 : (1 - (r - d) / 0.9) * 0.5 * (1 - t);
+        if (bayer(x + cam.x, y + cam.y) < strength) mark[k] = MARK.exit;
+      }
+    }
+  }
+
   /** Corner marks on the ground where the crate has to go. */
   private exitMark(game: Game, loaded: boolean, now: number): void {
     if (!loaded || (game.state.phase === 'playing' && now % 1 > 0.72)) return;
@@ -329,7 +365,7 @@ export class Renderer {
         const whole = a.ghost ? Math.min(a.solid, 0.92, s.z[o] * 1.5 - 0.1) : a.solid;
         if (whole < 1 && bayer(x, y) >= whole) continue;
         // Arms and pack may reach over a wall he stands against, so his depth is kept shallow.
-        const d = base + 0.3 + Math.max(-0.15, Math.min(0.3, s.depth[o]));
+        const d = base + 0.3 + Math.max(-0.15, Math.min(a.who === 'crate' ? 1 : 0.3, s.depth[o]));
         if (d < depth[k]) {
           // Behind something: keep a flat, open-weave silhouette.
           if (((X + cam.x + Y + cam.y) & 1) === 0) out[k] = PALETTE[a.who === 'man' ? C.teal : a.ghost ? C.ghost[2] : a.who === 'enemy' ? C.redDark : C.amber];
@@ -346,7 +382,7 @@ export class Renderer {
   private dust(now: number): void {
     const { cam, world, vw, vh, depth, out } = this;
     for (let i = 0; i < 150; i++) {
-      const W = world.w / TX / 2, H = W;
+      const W = 36.5, H = W;
       const x = (hash(i, 1) * W + now * (0.22 + hash(i, 4) * 0.2)) % W, y = (hash(i, 2) * H + Math.sin(now * 0.3 + i) * 0.4 + H) % H;
       const z = 0.4 + hash(i, 3) * 2 + Math.sin(now * 0.7 + i * 2) * 0.2;
       const X = Math.floor(isoX(x, y)) - cam.x, Y = Math.floor(isoY(x, y) - z * TZ) - cam.y;
@@ -373,6 +409,17 @@ export class Renderer {
   }
   private art(rows: string[], x: number, y: number, colors: Record<string, number>): void {
     rows.forEach((r, j) => [...r].forEach((ch, i) => { if (ch !== ' ') this.dot(x + i, y + j, colors[ch]); }));
+  }
+
+  /** Drops the crate can still take, one block each. The one just lost flashes before it goes. */
+  private healthBar(x: number, y: number, game: Game): void {
+    const { items, noise } = game.state, { health, type } = items[0], full = TUNING.items[type].health;
+    const w = 7, c = health === 1 ? C.red : health < full ? C.amber : C.tealBright;
+    this.rect(x, y, full * (w + 1) + 1, 5, C.outline);
+    for (let i = 0; i < full; i++) {
+      const lost = i === health && noise && noise.age < 0.9 && noise.age % 0.18 < 0.1;
+      this.rect(x + 1 + i * (w + 1), y + 1, w, 3, i < health ? c : lost ? C.bright : C.shadow);
+    }
   }
 
   /** The load's balance, at his feet. Left end is his left; the key to press lights up. */
@@ -407,7 +454,7 @@ export class Renderer {
       this.rect(x - 7, y, 15, 4, e.suspicion > 0 ? C.dim : C.shadow);
       this.rect(x - 6, y + 1, 13, 2, C.outline);
       this.rect(x - 6, y + 1, full, 2, e.suspicion > 0.6 ? C.red : C.amber);
-      if (e.suspicion > TUNING.suspicion.noticeAt) {
+      if (e.suspicion > TUNING.suspicion.noticeAt || e.heard) {
         const hot = e.suspicion >= 1 ? C.red : C.amber;
         const g = e.suspicion > 0.6 ? ['ooooo', 'o##o ', 'o##o ', 'o##o ', 'o##o ', 'ooooo', 'o##o ', 'ooooo'].map((r) => r.slice(0, 4))
           : ['oooooo', 'o####o', 'ooo##o', ' o##oo', ' o##o ', ' oooo ', ' o##o ', ' oooo '];
@@ -430,7 +477,9 @@ export class Renderer {
     // Key prompt over the crate.
     const item = s.phase === 'playing' ? game.itemInReach() : null;
     for (const a of actors) {
-      if (a.who !== 'crate' || p.lifting > 0) continue;
+      if (a.who !== 'crate' || p.lifting > 0 || s.phase === 'broken') continue;
+      // Its health shows beside it as soon as it has been hurt.
+      if (s.drops > 0) this.healthBar(a.sx - 12, a.sy + 9, game);
       const y = a.sy - 31 + Math.round(Math.sin(now * 3) * 1.4);
       if (item) {
         this.rect(a.sx - 6, y - 2, 13, 13, C.outline);
@@ -452,6 +501,9 @@ export class Renderer {
     this.rect(bx, vh - 9, 48, 2, C.shadow);
     this.rect(bx, vh - 9, Math.round(48 * Math.min(1, kg / TUNING.weight.hudFull)), 2, C.amber);
 
+    this.text('CRATE', bx - 13, vh - 32, C.text);
+    this.healthBar(bx + 22, vh - 31, game);
+
     // Controls, bottom left.
     let x = 8;
     for (const [key, what] of [['WASD', 'MOVE'], ['SHIFT', 'CROUCH'], kg > 0 ? ['Q/E', 'BALANCE'] : ['E', 'LIFT'], ['R', 'RESTART']]) {
@@ -463,21 +515,26 @@ export class Renderer {
 
     const centre = (t: string, y: number, c: number) => this.text(t, (vw - textWidth(t)) >> 1, y, c);
     if (s.phase === 'playing') {
-      if (kg === 0 && s.time < 6) centre('FIND THE CRATE. BRING IT BACK HERE.', 14, C.text);
-      if (kg > 0 && this.carriedFor < 6) {
+      const { health } = s.items[0];
+      if (s.drops > 0 && s.noise!.age < 4) {
+        centre(health === 1 ? 'ONE MORE DROP WILL BREAK THE CRATE.' : `${health} MORE DROPS WILL BREAK THE CRATE.`, 14, health === 1 ? C.red : C.text);
+      } else if (kg === 0 && s.time < 6) centre('FIND THE CRATE IN THE RUIN.', 14, C.text);
+      else if (kg > 0 && this.carriedFor < 6) {
         centre('TURNING TIPS THE LOAD.', 14, C.text);
         centre('LEAN INTO THE TURN: Q LEFT - E RIGHT', 25, C.text);
       } else if (s.night >= 1 && this.darkFor < 5) centre('THE DEAD WALK THROUGH WALLS.', 14, C.ghost[4]);
+      else if (kg > 0 && this.carriedFor > 11 && this.carriedFor < 17 && s.title < 0) centre('GO OUT THE WAY YOU CAME, THEN DOWN THE LONG ROAD.', 14, C.text);
+      else if (this.sandFor > 0 && this.sandFor < 5 && s.title > TITLE_LENGTH) centre('SAND IS SLOW AND GIVES UNDERFOOT. GO ROUND IT WHERE YOU CAN.', 14, C.text);
       return;
     }
-    const caught = s.phase === 'caught';
+    const lost = s.phase !== 'finished';
     const y = 10, grow = Math.min(1, s.phaseTime * 6), half = Math.round((vw / 2) * grow);
     this.rect((vw >> 1) - half, y, half * 2, 34, C.outline);
-    this.rect((vw >> 1) - half, y + 1, half * 2, 1, caught ? C.red : C.amber);
-    this.rect((vw >> 1) - half, y + 32, half * 2, 1, caught ? C.red : C.amber);
+    this.rect((vw >> 1) - half, y + 1, half * 2, 1, lost ? C.red : C.amber);
+    this.rect((vw >> 1) - half, y + 32, half * 2, 1, lost ? C.red : C.amber);
     if (grow < 1) return;
     const t = Math.floor(s.time), time = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
-    centre(caught ? 'CAUGHT' : `CRATE DELIVERED - ${time}`, y + 7, caught ? C.orange : C.bright);
-    centre(caught ? 'PRESS R TO TRY AGAIN' : 'PRESS R TO GO AGAIN', y + 20, C.text);
+    centre(s.phase === 'caught' ? 'CAUGHT' : s.phase === 'broken' ? 'THE CRATE IS BROKEN' : `CRATE DELIVERED - ${time}`, y + 7, lost ? C.orange : C.bright);
+    centre(lost ? 'PRESS R TO TRY AGAIN' : 'PRESS R TO GO AGAIN', y + 20, C.text);
   }
 }

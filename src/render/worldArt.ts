@@ -1,6 +1,6 @@
 import { TUNING } from '../config.ts';
 import type { LevelDef } from '../level.ts';
-import type { Solid } from '../sim/world.ts';
+import { edgeDistance, levelDepth, rainAt, sandHeight, type Solid } from '../sim/world.ts';
 import { bayer, hash, isoX, noise, rng, SUN, TX, TY } from './iso.ts';
 import { MAT, RAMP_TABLE } from './palette.ts';
 import { GLYPHS } from './font.ts';
@@ -33,7 +33,7 @@ const CLIFF = 5.2;
 
 /** Is there ground here? The rim of the block is eaten away. */
 function groundAt(level: LevelDef, x: number, y: number): boolean {
-  const e = Math.min(x, y, level.width - x, level.height - y);
+  const e = edgeDistance(level, x, y);
   if (e > 0.85) return true;
   const n = noise(x * 0.9, y * 0.9, 11) * 0.6 + noise(x * 3, y * 3, 12) * 0.4;
   return e > n * 1.05 - 0.2;
@@ -41,7 +41,7 @@ function groundAt(level: LevelDef, x: number, y: number): boolean {
 
 function ground(level: LevelDef, m: Mesh): void {
   const S = 0.25;
-  const nx = level.width / S, ny = level.height / S;
+  const nx = level.width / S, ny = levelDepth(level) / S;
   const has = (i: number, j: number) => i >= 0 && j >= 0 && i < nx && j < ny && groundAt(level, (i + 0.5) * S, (j + 0.5) * S);
   const drop = (a: number, s: number) => -CLIFF + noise(a * 0.7, s, 31) * 1.6 + noise(a * 3, s, 32) * 0.5;
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
@@ -49,11 +49,21 @@ function ground(level: LevelDef, m: Mesh): void {
     const x = i * S, y = j * S;
     m.mat = MAT.asphalt;
     m.tag = TAG_GROUND;
-    m.quad([x, y, 0], [x + S, y, 0], [x + S, y + S, 0], [x, y + S, 0]);
+    const z = (a: number, b: number) => sandHeight(level, a, b);
+    m.quad([x, y, z(x, y)], [x + S, y, z(x + S, y)], [x + S, y + S, z(x + S, y + S)], [x, y + S, z(x, y + S)]);
     m.mat = MAT.soil;
     m.tag = TAG_CLIFF;
-    if (!has(i + 1, j)) { const d = drop(y, 1); m.quad([x + S, y, d], [x + S, y + S, d], [x + S, y + S, 0], [x + S, y, 0]); }
+    if (!has(i + 1, j)) { const d = drop(y, 1); m.quad([x + S, y, d], [x + S, y + S, d], [x + S, y + S, z(x + S, y + S)], [x + S, y, z(x + S, y)]); }
     if (!has(i, j + 1)) { const d = drop(x, 2); m.quad([x, y + S, d], [x + S, y + S, d], [x + S, y + S, 0], [x, y + S, 0]); }
+  }
+  // Ends of drains along the road's broken side.
+  const q = rng(405);
+  for (let k = 0; k < 40; k++) {
+    const y = level.height + 1 + q() * (level.road.y1 - level.height - 2), z = -0.5 - q() * 2.6, e = level.road.x1 - 1;
+    const len = 0.2 + q() * 0.7, w = q() < 0.3 ? 0.13 : 0.03;
+    m.tag = 3;
+    m.mat = w > 0.1 ? MAT.concrete : MAT.rust;
+    m.box(e, y, z, e + 0.7 + len, y + w * 2, z + w * 2);
   }
   // Pipes, beams and rebar torn off at the edge.
   const r = rng(404);
@@ -91,6 +101,24 @@ function litter(level: LevelDef, solids: Solid[], m: Mesh): void {
   }
 }
 
+/** Stones and dead growth along the road, thickest on the verges and thin on the sand. */
+function roadside(level: LevelDef, solids: Solid[], m: Mesh): void {
+  const r = rng(910), { road } = level;
+  for (let k = 0; k < 1500; k++) {
+    const x = road.x0 + 0.3 + r() * (road.x1 - road.x0 - 0.6), y = level.height + r() * (road.y1 - level.height - 0.4);
+    const verge = Math.abs(x - 5.6) > 3.2, z = sandHeight(level, x, y);
+    if (!groundAt(level, x, y) || z > 0.05 || solids.some((s) => x > s.x0 - 0.05 && x < s.x1 + 0.05 && y > s.y0 - 0.05 && y < s.y1 + 0.05)) continue;
+    const patch = noise(x * 0.35, y * 0.35, 51);
+    if (r() < (verge ? 0.3 : 0.03) + (patch > 0.66 ? 0.3 : 0)) weeds(m, x, y, r, 0.7 + patch * 0.6);
+    else if (r() < 0.3) {
+      m.tag = 3;
+      m.mat = [MAT.concrete, MAT.soil, MAT.wood][Math.floor(r() * 3)];
+      const s = 0.04 + r() * 0.08;
+      m.box(x, y, 0, x + s * 1.6, y + s, s);
+    }
+  }
+}
+
 function signs(level: LevelDef, m: Mesh): void {
   for (const s of level.signs) {
     const px = 1 / TX, pz = 1 / 20;
@@ -116,10 +144,53 @@ const crack = (x: number, y: number, s: number, w: number) => Math.abs(noise(x, 
 
 /** Surface detail: may change the material, returns an offset in ramp steps. */
 const out = { mat: 0, add: 0 };
+
+/** The road: broken asphalt between dirt verges, standing water, and sand blown over all of it. */
+function roadSurface(level: LevelDef, x: number, y: number, z: number): void {
+  const px = Math.floor(x * 16), py = Math.floor(y * 16);
+  const speck = hash(px, py, 61), blot = noise(x * 0.55, y * 0.55, 62) - 0.5, fine = noise(x * 2.4, y * 2.4, 63) - 0.5;
+  const shelter = level.props.find((p) => p.kind === 'shelter');
+  if (shelter) {
+    // Lamplight spilling out of the open side.
+    const dx = x - shelter.x - 0.9, dy = (y - shelter.y) * 0.9, d = Math.hypot(dx, dy);
+    if (dx > 0 && Math.min(1.15 - d / 6, 1.4 + dx * 0.55 - Math.abs(dy) * 0.6) > bayer(px, py)) { out.mat = MAT.lamplit; out.add = 2.6 - d * 0.55 + fine; return; }
+  }
+  // Drifts reach past the dunes themselves and thin out into streaks.
+  let near = -1;
+  for (const d of level.road.dunes) near = Math.max(near, 1 - Math.hypot((x - d.x) / (d.rx + 1.6), (y - d.y) / (d.ry + 2)));
+  if (z > 0.06 || (near > 0 && noise(x * 1.1, y * 3.2, 101) * 0.75 + near * 1.1 > 0.6)) {
+    out.mat = MAT.sand;
+    const ripple = Math.sin((y + x * 0.35 + noise(x * 0.8, y * 0.8, 102) * 1.6) * 11);
+    out.add = (z > 0.06 ? 0.3 : -0.5) + ripple * 0.42 + fine * 0.4 + (speck > 0.97 ? 0.5 : 0);
+    return;
+  }
+  const side = Math.abs(x - 5.6) + (noise(y * 0.8, x > 5.6 ? 1 : 2, 103) - 0.5) * 1.1 + (noise(y * 3, x, 104) - 0.5) * 0.4;
+  const wet = rainAt(level, y), pool = noise(x * 0.75, y * 0.5, 105) * 0.75 + noise(x * 2.2, y * 1.8, 106) * 0.25;
+  if (wet > 0.2 && pool > 0.79 - wet * 0.14) {
+    // A pale rim, and the sky lying in the middle.
+    out.mat = MAT.puddle;
+    out.add = pool < 0.665 ? -0.8 : 0.3 + (noise(x * 1.2, y * 5, 107) > 0.62 ? 1 : 0);
+    return;
+  }
+  if (side > 3.5) {
+    out.mat = MAT.soil;
+    out.add = 0.4 + blot + fine * 0.8 + (speck > 0.96 ? 1 : 0);
+    if (noise(x * 0.5, y * 0.5, 108) > 0.52 && fine > -0.15) { out.mat = MAT.grass; out.add = -0.5 + fine; }
+    return;
+  }
+  out.mat = MAT.asphalt;
+  out.add = blot * 1.5 + fine * 0.7 + (speck > 0.97 ? 0.9 : speck < 0.03 ? -0.8 : 0) + (side > 3.3 ? -0.8 : 0);
+  const worn = noise(x * 2, y * 2, 64) + hash(px, py, 65) * 0.3;
+  const centre = Math.abs(x - 5.6) < 0.09 && y % 2.8 < 1.5, border = Math.abs(Math.abs(x - 5.6) - 2.9) < 0.06;
+  if ((centre && worn < 0.85) || (border && worn < 0.6)) { out.mat = MAT.pavement; out.add = 1.2; }
+  if (crack(x * 0.8, y * 0.8, 66, 0.014)) out.add -= 1.3;
+}
+
 function surface(level: LevelDef, mat: number, tag: number, x: number, y: number, z: number, nx: number, ny: number, nz: number): void {
   out.mat = mat;
   out.add = 0;
   const seed = tag;
+  if (tag === TAG_GROUND && y > level.height) return roadSurface(level, x, y, z);
   if (tag === TAG_GROUND) {
     let kind = 'asphalt', fl = null;
     for (const f of level.floors) if (x >= f.x0 && x < f.x1 && y >= f.y0 && y < f.y1) { kind = f.mat; fl = f; }
@@ -238,15 +309,17 @@ export function* buildWorldArt(level: LevelDef, solids: Solid[]): Generator<void
   buildMeshes(level, base, tall);
   signs(level, tall);
   litter(level, solids, base);
+  roadside(level, solids, base);
   yield;
 
-  const sun = new SunMap(level.width, level.height, 5);
+  const deep = levelDepth(level);
+  const sun = new SunMap(level.width, deep, 5);
   sun.add(base);
   sun.add(tall);
   yield;
 
   // Darkening where the floor meets walls and props.
-  const AO = 8, aw = level.width * AO, ah = level.height * AO, ao = new Float32Array(aw * ah);
+  const AO = 8, aw = level.width * AO, ah = deep * AO, ao = new Float32Array(aw * ah);
   for (const s of solids) {
     if (s.z0 > 0) continue;
     const R = 0.4;
@@ -259,10 +332,11 @@ export function* buildWorldArt(level: LevelDef, solids: Solid[]): Generator<void
     }
   }
 
-  const ox = isoX(0, level.height) - 40, oy = -110;
-  const w = (level.width + level.height) * TX + 80, h = (level.width + level.height) * TY + 110 + 120;
+  const ox = isoX(0, deep) - 40, oy = -110;
+  const w = (level.width + deep) * TX + 80, h = Math.max(level.width + level.height, level.road.x1 + deep) * TY + 110 + 120;
 
-  const shade = (g: GBuffer): WorldLayer => {
+  /** `like` is a finished layer to copy wherever the two show the same thing. */
+  const shade = (g: GBuffer, like?: { g: GBuffer; depth: Float32Array; L: WorldLayer }): WorldLayer => {
     const n = g.w * g.h;
     const L: WorldLayer = {
       color: new Uint8Array(n).fill(255), shaded: new Uint8Array(n).fill(255),
@@ -270,6 +344,13 @@ export function* buildWorldArt(level: LevelDef, solids: Solid[]): Generator<void
     };
     for (let k = 0; k < n; k++) {
       if (g.depth[k] < -1e8) continue;
+      if (like && g.depth[k] === like.depth[k] && g.z[k] === like.g.z[k] && g.tag[k] === like.g.tag[k] && g.mat[k] === like.g.mat[k]) {
+        g.depth[k] = like.L.depth[k];
+        L.color[k] = like.L.color[k];
+        L.shaded[k] = like.L.shaded[k];
+        L.floor[k] = like.L.floor[k];
+        continue;
+      }
       const px = k % g.w, py = (k / g.w) | 0;
       const z = g.z[k], tag = g.tag[k];
       const thr = bayer(px, py);
@@ -283,7 +364,7 @@ export function* buildWorldArt(level: LevelDef, solids: Solid[]): Generator<void
         L.floor[k] = 1;
       }
       const facing = nx * SUN.x + ny * SUN.y + nz * SUN.z;
-      const on = facing > 0.05 && sun.lit(x + nx * 0.05, y + ny * 0.05, z + nz * 0.05);
+      const on = out.mat !== MAT.lamplit && facing > 0.05 && sun.lit(x + nx * 0.05, y + ny * 0.05, z + nz * 0.05);
       const dith = (thr - 0.5) * 0.5;
       const dark = Math.max(0, Math.min(6, Math.floor(v + dith)));
       const lit = on ? Math.max(dark, Math.min(6, Math.floor(v + dith + 4.9 * facing))) : dark;
@@ -297,6 +378,7 @@ export function* buildWorldArt(level: LevelDef, solids: Solid[]): Generator<void
   g1.draw(base);
   g1.draw(tall);
   yield;
+  const drawn = g1.depth.slice();
   const full = shade(g1);
   yield;
   const low = new Mesh();
@@ -314,7 +396,7 @@ export function* buildWorldArt(level: LevelDef, solids: Solid[]): Generator<void
   g2.draw(base);
   g2.draw(low);
   yield;
-  const cut = shade(g2);
+  const cut = shade(g2, { g: g1, depth: drawn, L: full });
   return { ox, oy, w, h, full, cut, sun };
 }
 

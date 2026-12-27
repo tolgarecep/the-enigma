@@ -55,9 +55,37 @@ export const TUNING = {
     throwTime: 0.4,
   },
 
-  items: {
-    crate: { name: 'SUPPLY CRATE', weight: 34 },
+  /** Sand underfoot on the road. Everything here applies in full once it is `deep` tiles deep. */
+  dunes: {
+    deep: 0.3,
+    /** Fraction of his speed lost to it, and a further fraction per tile climbed per tile walked. */
+    drag: 0.42,
+    climb: 0.8,
+    /** How hard uneven footing rocks the load, in tip per second. */
+    sway: 0.75,
+    /** Fraction of his natural steadiness (balance.settleRate) lost on it. */
+    unsteady: 0.85,
   },
+
+  /** The title over the road: seconds for the bars to close, the letters to form, hold and go. */
+  title: { bars: 1.3, appear: 2.4, hold: 3.6, vanish: 1.8 },
+
+  items: {
+    /** `health` is how many drops it takes to break it, which ends the run. */
+    crate: { name: 'SUPPLY CRATE', weight: 34, health: 3 },
+  },
+
+  /** What a dropped load does to anyone who hears it: they stop and look that way. */
+  noise: {
+    /** How far it carries, in tiles, walls or not. */
+    radius: 7,
+    turnRate: 100,
+    /** Seconds they keep looking once they face it. */
+    listenTime: 2,
+  },
+
+  /** Sound volume, 0 to 1. */
+  volume: 0.6,
 
   enemy: {
     walkSpeed: 1.15,

@@ -5,7 +5,7 @@
 
 export type PropKind =
   | 'car' | 'bus' | 'rubble' | 'barrier' | 'column' | 'stump' | 'dumpster'
-  | 'shelf' | 'counter' | 'barrels' | 'lamp' | 'slab' | 'tree' | 'tower';
+  | 'shelf' | 'counter' | 'barrels' | 'lamp' | 'slab' | 'tree' | 'tower' | 'shelter';
 
 export interface WallDef {
   /** Start of the wall, on its centre line. */
@@ -54,11 +54,29 @@ export interface FloorDef {
   mat: 'pavement' | 'concrete' | 'tile';
 }
 
+/** A mound of sand: centre, half widths, and height at the top. */
+export interface DuneDef { x: number; y: number; rx: number; ry: number; h: number }
+
+/**
+ * The long way home: a strip of ground running on from the block toward +y.
+ */
+export interface RoadDef {
+  /** Its sides, and where it ends. */
+  x0: number; x1: number; y1: number;
+  dunes: DuneDef[];
+  /** Rain starts at the first y and is at its heaviest from the second. */
+  rain: { from: number; full: number };
+  /** Carrying the crate past this y brings up the title. */
+  titleAt: number;
+}
+
 export interface LevelDef {
   width: number;
   height: number;
   start: { x: number; y: number; facing: number };
+  /** Where the crate has to go. */
   exit: { x0: number; y0: number; x1: number; y1: number };
+  road: RoadDef;
   floors: FloorDef[];
   walls: WallDef[];
   props: PropDef[];
@@ -71,7 +89,27 @@ export const LEVEL: LevelDef = {
   width: 38,
   height: 30,
   start: { x: 3, y: 26, facing: -45 },
-  exit: { x0: 1.2, y0: 24.2, x1: 4.8, y1: 27.8 },
+  exit: { x0: 4.0, y0: 125.0, x1: 7.6, y1: 128.6 },
+
+  road: {
+    x0: 0, x1: 11, y1: 132,
+    rain: { from: 33, full: 48 },
+    titleAt: 47,
+    dunes: [
+      // One on each side first, so there is a way round.
+      { x: 2.8, y: 72, rx: 4.6, ry: 5.2, h: 0.75 },
+      { x: 8.6, y: 81, rx: 4.6, ry: 5.0, h: 0.8 },
+      // Then one right across.
+      { x: 6.4, y: 92, rx: 8.2, ry: 4.6, h: 0.85 },
+      { x: 1.0, y: 91, rx: 4.0, ry: 5.6, h: 0.6 },
+      // A firm lane between two.
+      { x: 1.6, y: 103, rx: 4.2, ry: 5.0, h: 0.8 },
+      { x: 9.8, y: 105, rx: 4.0, ry: 5.4, h: 0.9 },
+      // The last and highest.
+      { x: 4.2, y: 116, rx: 7.4, ry: 5.0, h: 1.0 },
+      { x: 9.6, y: 117, rx: 4.6, ry: 4.2, h: 0.75 },
+    ],
+  },
 
   floors: [
     { x0: 6, y0: 1, x1: 36, y1: 25, mat: 'pavement' },
@@ -151,6 +189,30 @@ export const LEVEL: LevelDef = {
     // Lookout towers.
     { kind: 'tower', x: 36.4, y: 3.4 },
     { kind: 'tower', x: 24.1, y: 21.1 },
+    // The road.
+    { kind: 'lamp', x: 10.2, y: 32.6 },
+    { kind: 'car', x: 2.6, y: 37.2, turn: true, v: 1 },
+    { kind: 'barrier', x: 8.3, y: 41.4 },
+    { kind: 'rubble', x: 1.5, y: 44.6, v: 9 },
+    { kind: 'lamp', x: 10.2, y: 48.4 },
+    { kind: 'tree', x: 0.75, y: 53.2 },
+    { kind: 'bus', x: 9.2, y: 59.6, turn: true },
+    { kind: 'lamp', x: 0.8, y: 64.6 },
+    { kind: 'car', x: 2.2, y: 73.6, turn: true, v: 0 },
+    { kind: 'tree', x: 10.25, y: 73.0 },
+    { kind: 'barrels', x: 8.9, y: 78.6 },
+    { kind: 'barrier', x: 2.6, y: 84.6 },
+    { kind: 'lamp', x: 10.2, y: 87.4 },
+    { kind: 'car', x: 8.4, y: 93.0, v: 2 },
+    { kind: 'dumpster', x: 9.2, y: 99.2, v: 0 },
+    { kind: 'tree', x: 0.75, y: 98.2 },
+    { kind: 'bus', x: 1.9, y: 105.4, turn: true },
+    { kind: 'barrier', x: 7.2, y: 109.6 },
+    { kind: 'lamp', x: 0.8, y: 111.6 },
+    { kind: 'car', x: 9.3, y: 116.4, turn: true, v: 1 },
+    { kind: 'barrels', x: 9.5, y: 122.6 },
+    { kind: 'shelter', x: 2.0, y: 126.8 },
+    { kind: 'lamp', x: 10.2, y: 129.4 },
   ],
 
   signs: [

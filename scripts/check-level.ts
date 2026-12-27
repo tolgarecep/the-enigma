@@ -10,7 +10,7 @@ import { TUNING } from '../src/config.ts';
 import { LEVEL } from '../src/level.ts';
 import { carriedWeight, createEnemy, Game, loadFactor, stepNight, stepPatrol, type Controls } from '../src/sim/game.ts';
 import { angleDiff, clearLine, GROUND_VISION, hasLine, hiddenAt, SCOUT_VISION, sightFan, GHOST_VISION, type Vision } from '../src/sim/sight.ts';
-import { buildSolids, EDGE_INSET } from '../src/sim/world.ts';
+import { buildSolids, isFree, levelDepth, sandHeight } from '../src/sim/world.ts';
 
 const solids = buildSolids(LEVEL);
 let failed = false;
@@ -20,10 +20,7 @@ const check = (ok: boolean, what: string) => {
 };
 
 // --- Patrol routes stay clear of anything solid ---------------------------------------------
-const clear = (x: number, y: number, r: number) =>
-  x >= EDGE_INSET && y >= EDGE_INSET && x <= LEVEL.width - EDGE_INSET && y <= LEVEL.height - EDGE_INSET &&
-  solids.every((s) => s.z0 > 0.5 ||
-    Math.hypot(x - Math.max(s.x0, Math.min(x, s.x1)), y - Math.max(s.y0, Math.min(y, s.y1))) >= r);
+const clear = (x: number, y: number, r: number) => isFree(x, y, r, solids, LEVEL);
 LEVEL.patrols.forEach((p, i) => {
   if (p.scout) {
     const at = p.route[0];
@@ -173,6 +170,41 @@ const routes: Record<string, (x: number, y: number) => boolean> = {
   // Round by the street and the east breach: never enter the hall or the shops.
   long: (x, y) => !(x > 7.8 && x < 27.2 && y < 23.2) && !(x < 34 && y > 11 && y < 23.2 && x > 7.8),
 };
+/** Where the ruin ends and the road begins. Nobody watches beyond it. */
+const MOUTH = LEVEL.height - 1;
+
+/** The quickest way down the road from the end of `back`, which knows to go round sand when it pays. */
+function downTheRoad(from: Step): Step[] | null {
+  const DH = Math.floor(levelDepth(LEVEL) / CELL) + 1, D = TUNING.dunes, cols = Math.floor(LEVEL.road.x1 / CELL) + 1;
+  const cost = new Float64Array(cols * DH).fill(Infinity), prev = new Int32Array(cols * DH).fill(-1);
+  const first = Math.round(from.y / CELL) * cols + Math.round(from.x / CELL);
+  cost[first] = from.t;
+  // Costs only grow along y on this strip, so a few sweeps settle it.
+  const speed = TUNING.player.walkSpeed * loadFactor(kg) * 0.9;
+  const ok = Uint8Array.from(cost, (_, k) => Number(clear((k % cols) * CELL, Math.floor(k / cols) * CELL, TUNING.player.radius + 0.07)));
+  for (let changed = true; changed;) {
+    changed = false;
+    for (let k = first - cols; k < cols * DH; k++) {
+      if (cost[k] === Infinity) continue;
+      const cx = k % cols, cy = Math.floor(k / cols);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = cx + dx, ny = cy + dy, q = ny * cols + nx;
+        if ((!dx && !dy) || nx < 0 || nx >= cols || ny * CELL < MOUTH - 1 || ny >= DH || !ok[q]) continue;
+        if (dx && dy && (!ok[cy * cols + nx] || !ok[ny * cols + cx])) continue;
+        const z0 = sandHeight(LEVEL, cx * CELL, cy * CELL), z1 = sandHeight(LEVEL, nx * CELL, ny * CELL), len = Math.hypot(dx, dy) * CELL;
+        const slow = (1 - D.drag * Math.min(1, Math.max(z0, z1) / D.deep)) * (1 - D.climb * Math.max(0, (z1 - z0) / len) * 1.2);
+        const t = cost[k] + len / (speed * slow);
+        if (t < cost[q] - 1e-9) { cost[q] = t; prev[q] = k; changed = true; }
+      }
+    }
+  }
+  const goal = Math.round((exit.y0 + 1.5) / CELL) * cols + Math.round((exit.x0 + exit.x1) / 2 / CELL);
+  if (cost[goal] === Infinity) return null;
+  const path: Step[] = [];
+  for (let k = goal; k !== first; k = prev[k]) path.push({ x: (k % cols) * CELL, y: Math.floor(k / cols) * CELL, t: cost[k], crouch: false });
+  return path.reverse();
+}
+
 const REACTION = 0.25;
 /** Walks a found path with the same buttons a player has. */
 function play(out: Step[], back: Step[], balance = true): { phase: string; peak: number; falls: number; time: number } {
@@ -180,7 +212,7 @@ function play(out: Step[], back: Step[], balance = true): { phase: string; peak:
   let peak = 0, falls = 0, wasDown = false;
   // What he sees on the bar is a quarter of a second old by the time he acts on it.
   const seen: number[] = Array(Math.round(REACTION * TUNING.tickRate)).fill(0);
-  for (let i = 0; i < 150 * TUNING.tickRate && g.state.phase === 'playing'; i++) {
+  for (let i = 0; i < 240 * TUNING.tickRate && g.state.phase === 'playing'; i++) {
     const { player: p, time, items } = g.state;
     const next = path.findIndex((s) => s.t >= time + 0.12), b = path.at(next)!, a = path[Math.max(0, next - 1)];
     const f = next < 0 ? 1 : Math.max(0, Math.min(1, (time + 0.12 - a.t) / (b.t - a.t || 1)));
@@ -203,7 +235,7 @@ function play(out: Step[], back: Step[], balance = true): { phase: string; peak:
 }
 
 const crate = LEVEL.items[0], { start, exit } = LEVEL;
-const kg = carriedWeight([{ type: crate.type, carried: true, weight: TUNING.items[crate.type].weight, x: 0, y: 0 }]);
+const kg = carriedWeight([{ type: crate.type, carried: true, weight: TUNING.items[crate.type].weight }]);
 const length = (p: Step[]) => p.reduce((s, q, i) => s + (i ? Math.hypot(q.x - p[i - 1].x, q.y - p[i - 1].y) : 0), 0);
 const report: Record<string, { out: Step[]; back: Step[] }> = {};
 console.log(`load ${kg} kg, speed x${loadFactor(kg).toFixed(2)}`);
@@ -216,12 +248,16 @@ for (const [name, allowed] of Object.entries(routes)) {
   const last = out.at(-1)!;
   tracks = follow(last.t + 0.12);
   cache.clear();
-  const back = search([last.x / CELL, last.y / CELL], Math.round((last.t + 1.2) / TICK),
-    (x, y) => x > exit.x0 + 0.4 && x < exit.x1 - 0.4 && y > exit.y0 + 0.4 && y < exit.y1 - 0.4, kg, allowed);
-  check(!!back, `${name} route out, carrying the crate` + (back ? `: ${(back.at(-1)!.t - last.t).toFixed(0)} s, ${Math.round(100 * back.filter((s) => s.crouch).length / back.length)}% crouched` : ''));
+  const inside = search([last.x / CELL, last.y / CELL], Math.round((last.t + 1.2) / TICK),
+    (x, y) => x > 3 && x < 8 && y >= MOUTH - 0.5, kg, allowed);
+  check(!!inside, `${name} route out, carrying the crate` + (inside ? `: ${(inside.at(-1)!.t - last.t).toFixed(0)} s, ${Math.round(100 * inside.filter((s) => s.crouch).length / inside.length)}% crouched` : ''));
   tracks = follow(Infinity);
   cache.clear();
-  if (!back) continue;
+  if (!inside) continue;
+  const road = downTheRoad(inside.at(-1)!);
+  check(!!road, 'the road can be walked' + (road ? `: ${length(road).toFixed(0)} tiles, ${(road.at(-1)!.t - inside.at(-1)!.t).toFixed(0)} s, ${Math.round((100 * road.filter((s) => sandHeight(LEVEL, s.x, s.y) > 0.1).length) / road.length)}% on sand` : ''));
+  if (!road) continue;
+  const back = [...inside, ...road];
   report[name] = { out, back };
   const run = play(out, back);
   check(run.phase === 'finished' && run.peak === 0 && run.falls === 0,
