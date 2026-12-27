@@ -71,6 +71,8 @@ export interface RoadDef {
 }
 
 export interface LevelDef {
+  /** A room under a roof, seen with its near walls taken away. */
+  indoor?: boolean;
   width: number;
   height: number;
   start: { x: number; y: number; facing: number };
@@ -84,6 +86,25 @@ export interface LevelDef {
   patrols: PatrolDef[];
   items: { type: 'crate'; x: number; y: number }[];
 }
+
+/** Where he lives between deliveries. The sun is coming up outside. */
+export const SAFEHOUSE: LevelDef = {
+  indoor: true,
+  width: 9,
+  height: 7,
+  start: { x: 5.5, y: 0.2, facing: 90 },
+  exit: { x0: 0, y0: 0, x1: 0, y1: 0 },
+  road: { x0: 0, x1: 0, y1: 0, dunes: [], rain: { from: 99, full: 100 }, titleAt: 99 },
+  floors: [],
+  walls: [
+    { x: 0, y: 0, dir: 'x', plan: '#####.###' },
+    { x: 0, y: 0, dir: 'y', plan: '##ww#w#' },
+  ],
+  props: [],
+  signs: [],
+  patrols: [],
+  items: [],
+};
 
 export const LEVEL: LevelDef = {
   width: 38,
@@ -212,7 +233,7 @@ export const LEVEL: LevelDef = {
     { kind: 'car', x: 9.3, y: 116.4, turn: true, v: 1 },
     { kind: 'barrels', x: 9.5, y: 122.6 },
     { kind: 'shelter', x: 2.0, y: 126.8 },
-    { kind: 'lamp', x: 10.2, y: 129.4 },
+    { kind: 'lamp', x: 10.2, y: 124.6 },
   ],
 
   signs: [

@@ -4,10 +4,12 @@ import { carriedWeight, isLow, type Game } from '../sim/game.ts';
 import { rainAt, sandHeight } from '../sim/world.ts';
 import { FAN_RAYS, hiddenAt, sightFan, type Viewer } from '../sim/sight.ts';
 import { Backdrop } from './backdrop.ts';
-import { brokenCrateSprite, crateSprite, figureSprite, IDLE_FRAMES, strideLength, WALK_FRAMES, type Look, type Sprite } from './figure.ts';
+import { homeAt, HOME, liftAt, type Story } from '../sim/story.ts';
+import { brokenCrateSprite, crateSprite, droneSprite, figureSprite, packSprite, ROTOR_FRAMES, IDLE_FRAMES, strideLength, WALK_FRAMES, type Look, type Sprite } from './figure.ts';
 import { GLYPHS, textWidth } from './font.ts';
 import { bayer, hash, isoX, isoY, snap, SUN, TX, TY, TZ } from './iso.ts';
 import { C, GHOSTLY, MARK, MOONLIT, PALETTE, tablesFor, type Tables } from './palette.ts';
+import { departButton, drawCall, drawMenu, fade, inside, type Faces, type Painter } from './screens.ts';
 import { drawTitle, TITLE_LENGTH } from './title.ts';
 import { rain, splashes } from './weather.ts';
 import type { WorldArt } from './worldArt.ts';
@@ -22,7 +24,7 @@ interface Actor {
   /** Height he stands at. */
   up: number;
   sx: number; sy: number;
-  who: 'man' | 'enemy' | 'crate';
+  who: 'man' | 'enemy' | 'crate' | 'thing';
   /** For enemies: how much of him is there, and whether as a ghost. */
   solid: number;
   ghost: boolean;
@@ -40,15 +42,23 @@ class Gait {
   }
 }
 
-export class Renderer {
+/** Where the view sits. The follow camera, or a fixed one indoors. */
+type View = Pick<Camera, 'x' | 'y' | 'minX' | 'home'>;
+
+export class Renderer implements Painter {
+  /** The faces of the call, once sculpted. */
+  faces: Faces | null = null;
   vw = 0;
   vh = 0;
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
-  private readonly world: WorldArt;
-  private readonly cam: Camera;
+  private readonly outside: WorldArt;
+  private readonly inside: WorldArt;
+  private world: WorldArt;
+  private readonly follow: Camera;
+  private cam: View;
   private image!: ImageData;
-  private out!: Uint32Array;
+  out!: Uint32Array;
   // The frame before it becomes colour.
   private idx!: Uint8Array;
   private dark!: Uint8Array;
@@ -61,6 +71,8 @@ export class Renderer {
   private backdrop!: Backdrop;
   private readonly crate = crateSprite();
   private readonly brokenCrate = brokenCrateSprite();
+  private readonly pack = packSprite();
+  private readonly drone = Array.from({ length: ROTOR_FRAMES }, (_, i) => droneSprite(i));
   private gaits: Gait[] = [];
   private window = 0;
   private lastTime = 0;
@@ -75,11 +87,12 @@ export class Renderer {
   /** 0 to 1 at the very end of dusk. The moon shines from where the sun did. */
   private moonlight = 0;
 
-  constructor(canvas: HTMLCanvasElement, world: WorldArt, cam: Camera) {
+  constructor(canvas: HTMLCanvasElement, world: WorldArt, room: WorldArt, cam: Camera) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false })!;
-    this.world = world;
-    this.cam = cam;
+    this.world = this.outside = world;
+    this.inside = room;
+    this.cam = this.follow = cam;
     this.resize();
     addEventListener('resize', () => this.resize());
   }
@@ -105,7 +118,7 @@ export class Renderer {
     this.floor = new Uint8Array(n);
     this.depth = new Float32Array(n);
     this.z = new Float32Array(n);
-    this.backdrop = new Backdrop(vw, vh, this.cam.travel(vw), this.cam.home.x - this.cam.minX);
+    this.backdrop = new Backdrop(vw, vh, this.follow.travel(vw), this.follow.home.x - this.follow.minX);
   }
 
   /** Forget walk cycles and the see-through window. */
@@ -115,7 +128,53 @@ export class Renderer {
     this.carriedFor = this.darkFor = this.sandFor = 0;
   }
 
-  draw(game: Game, frame: Frame, now: number): void {
+  /** `pointer` is the mouse in screen pixels of the game. */
+  draw(game: Game, frame: Frame, now: number, story: Story, pointer: { x: number; y: number }): void {
+    const { scene } = story;
+    if (scene === 'home' || scene === 'menu') this.room(story, now, pointer);
+    // Once the call fills the screen there is no need to draw what lies behind it.
+    else if ((scene === 'call' && story.t >= TUNING.story.open) || scene === 'prompt') {
+      drawCall(this, story, this.faces, now, 1, scene === 'prompt' && inside(departButton(this.vw, this.vh), pointer.x, pointer.y));
+      this.lastTime = now;
+    } else {
+      this.field(game, frame, now, story);
+      if (scene === 'call') drawCall(this, story, this.faces, now, story.t / TUNING.story.open, false);
+      if (scene === 'lift') {
+        if (story.t < TUNING.story.close) drawCall(this, story, this.faces, now, 1 - story.t / TUNING.story.close, false);
+        fade(this, (story.t - TUNING.story.gone + 1.3) / 1.2);
+      }
+    }
+    this.ctx.putImageData(this.image, 0, 0);
+  }
+
+  /** The safehouse, seen from a fixed spot with room for the menu beside it. */
+  private room(story: Story, now: number, pointer: { x: number; y: number }): void {
+    const { out, vw, vh } = this, t = story.scene === 'home' ? story.t : HOME.end + story.t, h = homeAt(t);
+    this.lastTime = now;
+    this.world = this.inside;
+    const x = 16 - Math.round(vw * 0.35), y = 42 - (vh >> 1);
+    this.cam = { x, y, minX: x, home: { x, y } };
+    this.tables = tablesFor(0.12);
+    this.sunLine = -99;
+    this.moonlight = this.window = 0;
+    const place = (sprite: Sprite, px: number, py: number, up: number, who: Actor['who']): Actor =>
+      ({ sprite, x: px, y: py, up, who, solid: 1, ghost: false, sx: snap(isoX(px, py)) - x, sy: snap(isoY(px, py, up)) - y });
+    const f = h.moving ? Math.floor((h.walked / strideLength(h.look)) * WALK_FRAMES) % WALK_FRAMES : Math.floor(now * 1.7) % IDLE_FRAMES;
+    const actors = [place(figureSprite(h.look, h.facing, h.moving, f), h.x, h.y, 0, 'man')];
+    if (h.pack) actors.push(place(this.pack, h.pack.x, h.pack.y, h.pack.z, 'thing'));
+    this.drawWorld(actors[0], 0, true);
+    for (const a of actors) this.castShadow(a);
+    for (let k = 0; k < out.length; k++) out[k] = this.tables.plain[this.idx[k]];
+    actors.sort((a, b) => a.x + a.y - b.x - b.y);
+    for (const a of actors) this.drawActor(a, false);
+    this.dust(now, 9, 7, 70);
+    fade(this, 1 - (t - 0.1) / HOME.fade);
+    if (story.scene === 'menu') drawMenu(this, story.t, pointer);
+    this.world = this.outside;
+    this.cam = this.follow;
+  }
+
+  private field(game: Game, frame: Frame, now: number, story: Story): void {
     const { cam, out } = this;
     const s = game.state, p = s.player;
     const dt = Math.min(0.1, now - this.lastTime);
@@ -152,6 +211,16 @@ export class Renderer {
       a.ghost = s.night > 0.5;
       a.solid = a.ghost ? Math.max(0, (s.night - 0.7) / 0.3) : 1 - s.night / 0.45;
     });
+    const { scene } = story;
+    if (scene === 'lift' && story.t > TUNING.story.close) {
+      // The drone comes down for him, and takes him up and away.
+      const l = liftAt(story.t), { x, y } = frame.man, z = ground(x, y);
+      const mx = x - l.drift, my = y + l.drift * 0.2, sway = Math.floor(now * 2.2) % IDLE_FRAMES;
+      const reaching = story.t > TUNING.story.grip - 0.35;
+      actors.length = 0;
+      add(figureSprite({ kind: 'man', crouched: false, loaded: false, pose: reaching ? 'hang' : undefined }, Math.PI * 0.75, false, sway), mx, my, 'man', z + l.man);
+      add(this.drone[Math.floor(now * 30) % ROTOR_FRAMES], mx, my + 0.01, 'thing', z + l.drone + Math.sin(now * 2.6) * (l.held ? 0 : 0.08));
+    }
     const man = actors[0];
     const lifting = p.lifting >= TUNING.player.liftTime * 0.45;
     for (const i of s.items) {
@@ -165,11 +234,11 @@ export class Renderer {
     this.updateWindow(man, dt);
     this.drawWorld(man, s.night);
     for (const a of actors) if (!a.ghost) this.castShadow(a);
-    s.enemies.forEach((e, i) => e.form !== 'changing' && this.viewCone({ x: frame.enemies[i].x, y: frame.enemies[i].y, facing: e.facing, vision: e.vision }, e.suspicion > 0, e.form === 'ghost', game));
+    if (scene === 'none') s.enemies.forEach((e, i) => e.form !== 'changing' && this.viewCone({ x: frame.enemies[i].x, y: frame.enemies[i].y, facing: e.facing, vision: e.vision }, e.suspicion > 0, e.form === 'ghost', game));
     this.noiseRing(game);
     this.exitMark(game, loaded, now);
 
-    const over = s.phase !== 'playing';
+    const over = s.phase === 'caught' || s.phase === 'broken';
     for (let k = 0; k < out.length; k++) out[k] = this.tables.marks[this.mark[k] + this.moon[k]][this.idx[k]];
     if (over) for (let k = 0; k < out.length; k++) out[k] = this.tables.fade[this.idx[k]];
 
@@ -179,9 +248,8 @@ export class Renderer {
     for (const a of actors) this.drawActor(a, a.who === 'man' && p.cover === 'hidden' && this.threatened(game) && !over);
     this.dust(now);
     if (wet > 0 && !over) rain(view, wet, now);
-    this.interface(game, actors, man, frame, now);
-    if (!over) drawTitle(out, this.vw, this.vh, s.title);
-    this.ctx.putImageData(this.image, 0, 0);
+    if (scene === 'none' || scene === 'arrive') this.interface(game, actors, man, frame, now);
+    if (s.phase === 'playing') drawTitle(out, this.vw, this.vh, s.title);
   }
 
   /** Is anyone near enough for hiding to matter? */
@@ -207,7 +275,7 @@ export class Renderer {
     this.window += Math.max(-260 * dt, Math.min(260 * dt, target - this.window));
   }
 
-  private drawWorld(man: Actor, night: number): void {
+  private drawWorld(man: Actor, night: number, indoors = false): void {
     const { world, cam, vw, vh, idx, dark, depth, z, floor, backdrop, moon, moonlight } = this;
     const { full, cut } = world;
     backdrop.aim(cam.x - cam.minX, Math.min(cam.y + vh / 2 - cam.home.y, 270), night);
@@ -226,7 +294,7 @@ export class Renderer {
         moon[o] = 0;
         const c = k >= 0 ? L.color[k] : 255;
         if (c === 255) {
-          idx[o] = dark[o] = backdrop.sample(x, y);
+          idx[o] = dark[o] = indoors ? C.outline : backdrop.sample(x, y);
           depth[o] = -1e9;
           z[o] = 0;
           floor[o] = 0;
@@ -379,10 +447,9 @@ export class Renderer {
   }
 
   /** Motes drifting in the last light. */
-  private dust(now: number): void {
+  private dust(now: number, W = 36.5, H = 36.5, count = 150): void {
     const { cam, world, vw, vh, depth, out } = this;
-    for (let i = 0; i < 150; i++) {
-      const W = 36.5, H = W;
+    for (let i = 0; i < count; i++) {
       const x = (hash(i, 1) * W + now * (0.22 + hash(i, 4) * 0.2)) % W, y = (hash(i, 2) * H + Math.sin(now * 0.3 + i) * 0.4 + H) % H;
       const z = 0.4 + hash(i, 3) * 2 + Math.sin(now * 0.7 + i * 2) * 0.2;
       const X = Math.floor(isoX(x, y)) - cam.x, Y = Math.floor(isoY(x, y) - z * TZ) - cam.y;
@@ -395,13 +462,13 @@ export class Renderer {
 
   // --- Interface ------------------------------------------------------------------------------
 
-  private dot(x: number, y: number, c: number): void {
+  dot(x: number, y: number, c: number): void {
     if (x >= 0 && y >= 0 && x < this.vw && y < this.vh) this.out[y * this.vw + x] = PALETTE[c];
   }
-  private rect(x: number, y: number, w: number, h: number, c: number): void {
+  rect(x: number, y: number, w: number, h: number, c: number): void {
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) this.dot(x + i, y + j, c);
   }
-  private text(s: string, x: number, y: number, c: number): void {
+  text(s: string, x: number, y: number, c: number): void {
     const plot = (dx: number, dy: number, col: number) => [...s].forEach((ch, i) =>
       GLYPHS[ch]?.forEach((row, j) => { for (let q = 0; q < 5; q++) if (row[q] === '#') this.dot(x + i * 6 + q + dx, y + j + dy, col); }));
     for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1], [1, 1]]) plot(dx, dy, C.outline);
@@ -477,7 +544,7 @@ export class Renderer {
     // Key prompt over the crate.
     const item = s.phase === 'playing' ? game.itemInReach() : null;
     for (const a of actors) {
-      if (a.who !== 'crate' || p.lifting > 0 || s.phase === 'broken') continue;
+      if (a.who !== 'crate' || p.lifting > 0 || s.phase === 'broken' || s.phase === 'finished') continue;
       // Its health shows beside it as soon as it has been hurt.
       if (s.drops > 0) this.healthBar(a.sx - 12, a.sy + 9, game);
       const y = a.sy - 31 + Math.round(Math.sin(now * 3) * 1.4);
@@ -506,7 +573,8 @@ export class Renderer {
 
     // Controls, bottom left.
     let x = 8;
-    for (const [key, what] of [['WASD', 'MOVE'], ['SHIFT', 'CROUCH'], kg > 0 ? ['Q/E', 'BALANCE'] : ['E', 'LIFT'], ['R', 'RESTART']]) {
+    const moves = [['WASD', 'MOVE'], ['SHIFT', 'CROUCH'], kg > 0 ? ['Q/E', 'BALANCE'] : ['E', 'LIFT']];
+    for (const [key, what] of [...(s.phase === 'finished' ? [] : moves), ['R', 'RESTART']]) {
       this.text(key, x, vh - 14, C.text);
       x += textWidth(key) + 5;
       this.text(what, x, vh - 14, C.soft);
@@ -535,6 +603,7 @@ export class Renderer {
     if (grow < 1) return;
     const t = Math.floor(s.time), time = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
     centre(s.phase === 'caught' ? 'CAUGHT' : s.phase === 'broken' ? 'THE CRATE IS BROKEN' : `CRATE DELIVERED - ${time}`, y + 7, lost ? C.orange : C.bright);
-    centre(lost ? 'PRESS R TO TRY AGAIN' : 'PRESS R TO GO AGAIN', y + 20, C.text);
+    if (lost) centre('PRESS R TO TRY AGAIN', y + 20, C.text);
+    else if (s.phaseTime > 1.1 && s.phaseTime % 0.4 < 0.28) centre('INCOMING CALL', y + 20, C.tealBright);
   }
 }

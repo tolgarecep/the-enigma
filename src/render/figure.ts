@@ -19,6 +19,10 @@ export interface Look {
   loaded: boolean;
   /** How far the load leans, in steps from -2 (his left) to 2 (his right). */
   tilt?: number;
+  /** Without his pack. */
+  bare?: boolean;
+  /** Head hanging, sitting down, or hanging from a bar by his hands. */
+  pose?: 'tired' | 'sit' | 'hang';
 }
 
 /** Ground covered by one full walk cycle (two steps). Feet stay planted because of this. */
@@ -149,15 +153,16 @@ function pose(look: Look, facing: number, moving: boolean, frame: number): Mesh 
   const p = moving ? frame / WALK_FRAMES : 0;
   const sway = Math.sin((moving ? p * 2 : frame / IDLE_FRAMES) * Math.PI * 2);
   const TAU = Math.PI * 2;
+  const tired = look.pose === 'tired', sit = look.pose === 'sit', hang = look.pose === 'hang';
 
   // --- Feet and hips ---
   const lift = crouched ? 0.1 : man ? 0.17 : 0.13;
-  const fl = moving ? foot(p, stride, lift) : [crouched ? 0.2 : 0.05, 0];
-  const fr = moving ? foot(p + 0.5, stride, lift) : [crouched ? -0.2 : -0.05, 0];
+  const fl = moving ? foot(p, stride, lift) : sit ? [0.44, 0] : hang ? [-0.02 + sway * 0.02, 0.02] : [crouched ? 0.2 : 0.05, 0];
+  const fr = moving ? foot(p + 0.5, stride, lift) : sit ? [0.36, 0] : hang ? [-0.12 + sway * 0.03, 0.06] : [crouched ? -0.2 : -0.05, 0];
   const bob = moving ? Math.cos(p * TAU * 2) * (crouched ? 0.012 : loaded ? 0.035 : 0.028) : 0;
-  const hipZ = (crouched ? 0.37 : loaded ? 0.86 : 0.9) - bob - (moving ? 0 : sway * 0.006);
+  const hipZ = (sit ? 0.56 : hang ? 0.94 : crouched ? 0.37 : loaded ? 0.86 : 0.9) - bob - (moving ? 0 : sway * 0.006);
   const hipF = crouched ? -0.2 : loaded ? -0.08 : -0.01;
-  const lean = crouched ? 0.92 : moving ? (loaded ? 0.3 : 0.12) : loaded ? 0.2 : 0.02;
+  const lean = sit ? 0.6 + sway * 0.02 : tired ? 0.36 + sway * 0.02 : crouched ? 0.92 : moving ? (loaded ? 0.3 : 0.12) : loaded ? 0.2 : 0.02;
   rig.setTorso([hipF, moving ? Math.sin(p * TAU) * 0.015 : 0, hipZ], lean, (look.tilt ?? 0) * (crouched ? 0.12 : 0.17));
   const spread = crouched ? 0.14 : 0.1;
 
@@ -251,7 +256,7 @@ function pose(look: Look, facing: number, moving: boolean, frame: number): Mesh 
 
   // --- Head ---
   const headU = crouched ? 0.7 : 0.8;
-  const head = rig.torso(crouched ? 0.02 : 0.03, 0, headU);
+  const head = tired || sit ? rig.torso(0.12, 0, 0.74) : rig.torso(crouched ? 0.02 : 0.03, 0, headU);
   if (!crouched && loaded) head[0] += 0.03;
   rig.use("skin", 20);
   rig.ball(head, 0.125, 0.115, 0.15);
@@ -301,7 +306,9 @@ function pose(look: Look, facing: number, moving: boolean, frame: number): Mesh 
   for (const side of [-1, 1]) {
     const sh = rig.torso(0, side * 0.27, 0.48);
     let hand: V3;
-    if (man && loaded) hand = rig.torso(0.2, side * 0.17, 0.3);
+    if (hang) hand = rig.torso(0.03, side * 0.2, 1.0);
+    else if (sit) hand = [0.3, side * 0.13, 0.6];
+    else if (man && loaded) hand = rig.torso(0.2, side * 0.17, 0.3);
     else if (crouched) hand = [sh[0] + 0.16 + side * swing, side * 0.24, 0.32];
     else hand = [sh[0] + 0.06 + side * swing, side * (0.33 + (man ? 0 : 0.02)), sh[2] - 0.5 + Math.abs(swing) * 0.25];
     // The scout holds field glasses to his eyes. Tool arms are held steadier.
@@ -316,6 +323,7 @@ function pose(look: Look, facing: number, moving: boolean, frame: number): Mesh 
     hands.push(hand);
   }
 
+  if (man && look.bare) return rig.mesh;
   if (man) {
     // --- Pack ---
     const d = crouched ? -0.1 : 0;
@@ -539,13 +547,59 @@ export function brokenCrateSprite(): Sprite {
   return bake(rig.mesh);
 }
 
+/** His backpack on its own, slumped on the floor. */
+export function packSprite(): Sprite {
+  const rig = new Rig(Math.PI * 0.75);
+  rig.use('packDark', 40);
+  rig.box(-0.16, -0.23, 0, 0.16, 0.23, 0.5, true);
+  rig.use('pack', 41);
+  rig.box(-0.18, -0.245, 0.3, 0.18, 0.245, 0.55, true);
+  rig.box(0.15, -0.13, 0.04, 0.23, 0.13, 0.24, true);
+  rig.use('belt', 42);
+  for (const s of [-1, 1]) rig.box(0.17, s * 0.15 - 0.022, 0.18, 0.2, s * 0.15 + 0.022, 0.46, true);
+  rig.use('pack', 43);
+  rig.limb([-0.17, -0.12, 0.46], 0.025, [-0.34, -0.1, 0.03], 0.025);
+  rig.use('roll', 44);
+  rig.limb([-0.02, -0.26, 0.62], 0.095, [0.02, 0.26, 0.62], 0.095);
+  return bake(rig.mesh);
+}
+
+export const ROTOR_FRAMES = 4;
+/** The carrier drone, with a bar slung under it. */
+export function droneSprite(frame: number): Sprite {
+  const rig = new Rig(Math.PI / 4);
+  rig.use('steel', 60);
+  rig.box(-0.34, -0.2, 0.06, 0.34, 0.2, 0.26, true);
+  rig.use('coat', 61);
+  rig.box(-0.2, -0.24, 0.02, 0.26, 0.24, 0.16, true);
+  rig.use('glow', 62);
+  rig.box(0.33, -0.09, 0.09, 0.38, 0.09, 0.16, true);
+  for (const a of [-1, 1]) for (const b of [-1, 1]) {
+    const x = a * 0.56, y = b * 0.56, turn = (frame / ROTOR_FRAMES) * Math.PI * (a * b) + a;
+    rig.use('coat', 63);
+    rig.limb([a * 0.24, b * 0.14, 0.18], 0.04, [x, y, 0.24], 0.035);
+    rig.use('steel', 64);
+    rig.limb([x, y, 0.2], 0.055, [x, y, 0.34], 0.045);
+    rig.use('metal', 65);
+    for (const s of [-1, 1]) {
+      const c = Math.cos(turn) * s, d = Math.sin(turn) * s;
+      rig.quad([x - d * 0.035, y + c * 0.035, 0.37], [x + c * 0.36 - d * 0.05, y + d * 0.36 + c * 0.05, 0.38], [x + c * 0.36 + d * 0.05, y + d * 0.36 - c * 0.05, 0.36], [x + d * 0.035, y - c * 0.035, 0.36]);
+    }
+  }
+  rig.use('belt', 66);
+  for (const s of [-1, 1]) rig.limb([0, s * 0.18, 0.04], 0.018, [0, s * 0.27, -0.24], 0.018);
+  rig.use('steel', 67);
+  rig.limb([0, -0.32, -0.25], 0.03, [0, 0.32, -0.25], 0.03);
+  return bake(rig.mesh);
+}
+
 // --- Sprite cache -------------------------------------------------------------------------------
 
 const cache = new Map<string, Sprite>();
 
 export function figureSprite(look: Look, facing: number, moving: boolean, frame: number): Sprite {
   const dir = ((Math.round(facing / (Math.PI / 4)) % 8) + 8) % 8;
-  const key = `${look.kind}${look.crouched ? 'c' : 's'}${look.loaded ? 'l' : 'u'}t${look.tilt ?? 0}${dir}${moving ? 'w' : 'i'}${frame}`;
+  const key = `${look.kind}${look.crouched ? 'c' : 's'}${look.loaded ? 'l' : 'u'}t${look.tilt ?? 0}${look.bare ? 'b' : ''}${look.pose ?? ''}${dir}${moving ? 'w' : 'i'}${frame}`;
   let s = cache.get(key);
   if (!s) cache.set(key, (s = bake(pose(look, (dir * Math.PI) / 4, moving, frame))));
   return s;

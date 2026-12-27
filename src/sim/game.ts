@@ -236,6 +236,7 @@ export class Game {
     if (s.noise) s.noise.age += dt;
     if (s.phase !== 'playing') {
       s.player.speed = 0;
+      s.player.lifting = Math.max(0, s.player.lifting - dt);
       for (const e of s.enemies) e.speed = 0;
       return;
     }
@@ -253,6 +254,11 @@ export class Game {
       p.x > exit.x0 && p.x < exit.x1 && p.y > exit.y0 && p.y < exit.y1) {
       s.phase = 'finished';
       s.phaseTime = 0;
+      // He stoops and sets it down on the shelter's side.
+      p.lifting = TUNING.player.liftTime;
+      p.facing = Math.PI;
+      p.vx = p.vy = p.tip = 0;
+      for (const i of s.items) Object.assign(i, { carried: false, x: Math.max(exit.x0 - 0.35, p.x - 0.8), y: p.y });
     }
   }
 

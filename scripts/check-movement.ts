@@ -1,4 +1,5 @@
 /** Collision, wall sliding, load and camera, checked against the real simulation. Optional argument: random seed. */
+import { CALL, HOME, homeAt, Story } from '../src/sim/story.ts';
 import { isFree, levelDepth, sandHeight } from '../src/sim/world.ts';
 import { TUNING } from '../src/config.ts';
 import { LEVEL } from '../src/level.ts';
@@ -280,5 +281,34 @@ check(loadFactor(34) > loadFactor(68), 'more weight, less speed');
   const running = w.state.title;
   w.reset();
   check(early === -1 && Math.abs(running - 2) < 0.05 && w.state.title === -1, 'the title waits for the crate, plays, and a restart clears it');
+}
+{
+  // After the delivery: every line has to be heard, the prompt waits, and it ends at the menu.
+  const s = new Story(), S = TUNING.story;
+  const run = (seconds: number, press = false) => { for (let i = 0; i < seconds * 60; i++) { s.step(DT, press); s.events.length = 0; } };
+  s.begin();
+  run(S.arrive + S.open + 0.5);
+  s.step(DT, true);
+  const rushed = s.line;
+  run(30);
+  const waits = s.scene === 'call' && s.line === 0 && !s.speaking;
+  // Hammering the key the whole way cannot beat the voices.
+  let t = 0;
+  while (s.scene === 'call' && t < 90) { s.step(DT, true); t += DT; }
+  const least = CALL.slice(1).reduce((a, l) => a + l.text.length / (l.who === 'man' ? S.manRate : S.capsuleRate), 0);
+  check(rushed === 0 && waits && s.scene === 'prompt' && t >= least, `the call cannot be skipped, and waits for him (${t.toFixed(1)} s with the key held)`);
+  run(20);
+  const held = s.scene === 'prompt';
+  s.step(DT, true);
+  run(S.gone + HOME.end + 0.2);
+  const menu = s.scene === 'menu' && !s.chosen;
+  s.step(DT, true);
+  const chosen = s.chosen === 'again';
+  s.reset();
+  check(held && menu && chosen && s.scene === 'none' && !s.chosen, 'the prompt waits, then drone, safehouse and menu; a restart clears it');
+  // Nobody teleports in the safehouse, and the pack ends on the floor.
+  let jump = 0, last = homeAt(0);
+  for (let i = 1; i < HOME.end * 60; i++) { const h = homeAt(i * DT); jump = Math.max(jump, Math.hypot(h.x - last.x, h.y - last.y)); last = h; }
+  check(jump < 0.03 && last.pack?.z === 0 && last.look.pose === 'sit', `he walks in, drops the pack and sits down (largest step ${jump.toFixed(3)})`);
 }
 process.exit(failed ? 1 : 0);

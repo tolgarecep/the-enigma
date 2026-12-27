@@ -17,6 +17,7 @@ Pushing to `main` publishes the game to https://tolgarecep.github.io/the-enigma/
 | Shift | Crouch. Low cover hides you only while you stay down |
 | E | Lift the crate |
 | Q / E | With the crate on: lean left / right to keep your balance |
+| E / Enter / Space / click | Go on, in the call and the menu |
 | R | Restart, at any time |
 
 Red ground is what a scavenger sees. Hatched ground is safe if you are crouched. The eye over the
@@ -39,13 +40,19 @@ through walls. Walls still block their sight, so hiding works on them as on anyo
 Nobody watches the road, but it rains there, and dunes lie across it. Sand is slow, slower uphill, and
 gives underfoot, so the load needs balancing even when walking straight. Go round it where you can.
 
+Set the crate down in the shelter and a call comes in, from a capsule that speaks a language nobody
+knows. Hear it out, answer, and click DEPART: a drone carries the man home to the safehouse, where the
+menu is.
+
 ## Where things are
 
 - `src/config.ts`: every tuning value (speeds, weights, crate health, noise, volume, view ranges, suspicion, camera)
 - `src/level.ts`: the room as data (walls, props, floors, patrols, items, the road and its dunes)
 - `src/audio.ts`: sound, also made from code
 - `src/sim/`: game logic in flat world coordinates, on a fixed timestep
+- `src/sim/story.ts`: what follows the delivery: the lines of the call, the pick-up, the safehouse, the menu's entries
+- `src/render/screens.ts`, `portrait.ts`: the call screen and the menu, and the faces on it
 - `src/render/`: projection, art and drawing. All art is generated from code at load
 
 `npm test` checks collision, sliding, camera steadiness and load, then searches the room for unseen
-ways in and out on both routes, and walks the crate down the road. Run it after changing the level or the tuning.
+ways in and out on both routes, walks the crate down the road, and plays through what follows. Run it after changing the level or the tuning.

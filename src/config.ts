@@ -70,6 +70,23 @@ export const TUNING = {
   /** The title over the road: seconds for the bars to close, the letters to form, hold and go. */
   title: { bars: 1.3, appear: 2.4, hold: 3.6, vanish: 1.8 },
 
+  /** After the delivery. Times in seconds; those for the pick-up count from the click. */
+  story: {
+    arrive: 2.6,
+    /** The call screen opening, letters per second of each voice, and the beat before the prompt. */
+    open: 1.1,
+    capsuleRate: 13,
+    manRate: 17,
+    beat: 0.5,
+    /** Screen closed, drone overhead, wait before it climbs, and the cut to the safehouse. */
+    close: 0.5,
+    grip: 3.4,
+    hold: 0.7,
+    gone: 8.6,
+    /** Height of the drone above the feet of the man it carries. */
+    hang: 2.25,
+  },
+
   items: {
     /** `health` is how many drops it takes to break it, which ends the run. */
     crate: { name: 'SUPPLY CRATE', weight: 34, health: 3 },
