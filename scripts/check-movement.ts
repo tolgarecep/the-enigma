@@ -203,4 +203,43 @@ check(loadFactor(34) > loadFactor(68), 'more weight, less speed');
   n.reset();
   check(n.state.night === 0 && !n.state.nightfall && n.state.enemies.every((q) => q.form === 'man'), 'a restart brings back the day and the men');
 }
+// Every drop is heard and costs the crate health. The third one breaks it and ends the run.
+{
+  const q = new Game(LEVEL);
+  const drop = () => {
+    const { player: p, items: [crate] } = q.state;
+    crate.carried = true;
+    for (let i = 0; i < 300 && crate.carried; i++) q.step({ ...none, leanRight: true }, DT);
+    p.stumbling = 0;
+    for (let i = 0; i < 300 && crate.air > 0; i++) q.step(none, DT);
+  };
+  // The first scavenger just behind a wall from him with his back turned, the rest too far off to hear.
+  const [near, ...rest] = q.state.enemies;
+  Object.assign(q.state.player, { x: 1.5, y: 8 });
+  Object.assign(near, { x: 5.5, y: 8, facing: 0 });
+  drop();
+  const s = q.state, { x, y } = s.items[0];
+  check(s.drops === 1 && s.items[0].health === 2 && s.phase === 'playing', 'a drop costs the crate one of its three lives');
+  const heard = !!near.heard && rest.every((e) => !!e.heard === Math.hypot(e.x - x, e.y - y) <= TUNING.noise.radius) && rest.some((e) => !e.heard);
+  let faced = false, stood = true;
+  const at = near.x;
+  for (let i = 0; i < 600 && near.heard; i++) {
+    Object.assign(s.player, { x: 38, y: 1.2 });
+    for (const e of s.enemies) e.suspicion = 0;
+    q.step(none, DT);
+    const off = near.facing - Math.atan2(y - near.y, x - near.x);
+    faced ||= Math.cos(off) > 0.999;
+    stood &&= near.x === at;
+  }
+  for (let i = 0; i < 240; i++) q.step(none, DT);
+  check(heard && faced && stood && !near.heard && (near.x !== at || near.y !== 8), 'whoever is near enough hears it, stops, looks that way, then walks on');
+  Object.assign(s.player, { x: 1.5, y: 8 });
+  drop();
+  const second = s.phase as string;
+  Object.assign(s.player, { x: 1.5, y: 8 });
+  drop();
+  check(second === 'playing' && s.drops === 3 && (s.phase as string) === 'broken', `the third drop breaks it and ends the run (${s.phase})`);
+  q.reset();
+  check(q.state.phase === 'playing' && q.state.items[0].health === 3 && q.state.drops === 0 && !q.state.noise, 'a restart mends it');
+}
 process.exit(failed ? 1 : 0);

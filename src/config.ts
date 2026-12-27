@@ -56,8 +56,21 @@ export const TUNING = {
   },
 
   items: {
-    crate: { name: 'SUPPLY CRATE', weight: 34 },
+    /** `health` is how many drops it takes to break it, which ends the run. */
+    crate: { name: 'SUPPLY CRATE', weight: 34, health: 3 },
   },
+
+  /** What a dropped load does to anyone who hears it: they stop and look that way. */
+  noise: {
+    /** How far it carries, in tiles, walls or not. */
+    radius: 7,
+    turnRate: 100,
+    /** Seconds they keep looking once they face it. */
+    listenTime: 2,
+  },
+
+  /** Sound volume, 0 to 1. */
+  volume: 0.6,
 
   enemy: {
     walkSpeed: 1.15,

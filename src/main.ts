@@ -1,3 +1,4 @@
+import { crateSound, Sound } from './audio.ts';
 import { Camera } from './camera.ts';
 import { TUNING } from './config.ts';
 import { Input } from './input.ts';
@@ -13,6 +14,7 @@ const canvas = document.getElementById('game') as HTMLCanvasElement;
 async function main(): Promise<void> {
   const game = new Game(LEVEL);
   const input = new Input();
+  const sound = new Sound();
   const camera = new Camera(LEVEL.width, LEVEL.height);
 
   // Draw the room, letting the page breathe between stages.
@@ -55,8 +57,10 @@ async function main(): Promise<void> {
     while (debt >= DT) {
       debt -= DT;
       before = after;
+      const { drops } = game.state;
       game.step(input.take(), DT);
-      const { player } = game.state;
+      const { player, phase } = game.state;
+      if (game.state.drops > drops) sound.crate(phase === 'broken');
       camera.step(player.vx, player.vy, DT);
       after = snapshot();
     }
@@ -73,7 +77,7 @@ async function main(): Promise<void> {
   requestAnimationFrame(tick);
 
   // Handle for automated checks. Not present in production builds.
-  if (import.meta.env.DEV) Object.assign(window, { enigma: { game, camera, renderer } });
+  if (import.meta.env.DEV) Object.assign(window, { enigma: { game, camera, renderer, sound, crateSound } });
 }
 
 void main();

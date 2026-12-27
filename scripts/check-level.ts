@@ -203,7 +203,7 @@ function play(out: Step[], back: Step[], balance = true): { phase: string; peak:
 }
 
 const crate = LEVEL.items[0], { start, exit } = LEVEL;
-const kg = carriedWeight([{ type: crate.type, carried: true, weight: TUNING.items[crate.type].weight, x: 0, y: 0 }]);
+const kg = carriedWeight([{ type: crate.type, carried: true, weight: TUNING.items[crate.type].weight }]);
 const length = (p: Step[]) => p.reduce((s, q, i) => s + (i ? Math.hypot(q.x - p[i - 1].x, q.y - p[i - 1].y) : 0), 0);
 const report: Record<string, { out: Step[]; back: Step[] }> = {};
 console.log(`load ${kg} kg, speed x${loadFactor(kg).toFixed(2)}`);

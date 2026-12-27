@@ -25,16 +25,21 @@ Two scouts with field glasses stand on towers, one of them watching the crate. T
 so only the ground close behind a wall is hidden from them.
 
 Turning swings the crate outward. Turn left and you have to lean left, turn right and lean right, or
-you go down on one knee and the crate is thrown aside. Go and lift it again. The bar at your feet shows the tip and which key to press.
+you go down on one knee and the crate is thrown aside. Go and lift it again.
+The bar at your feet shows the tip and which key to press.
 Left and right are the man's own. Standing still steadies the load.
+
+The crate survives two drops. The third breaks it and ends the run. Each one is loud: the ring on the
+ground shows how far it carries, and anyone inside it stops and looks that way.
 
 Lifting the crate brings the night. Two of the scavengers fade away and come back as ghosts, who drift
 through walls. Walls still block their sight, so hiding works on them as on anyone.
 
 ## Where things are
 
-- `src/config.ts`: every tuning value (speeds, weights, view ranges, suspicion, camera)
+- `src/config.ts`: every tuning value (speeds, weights, crate health, noise, volume, view ranges, suspicion, camera)
 - `src/level.ts`: the room as data (walls, props, floors, patrols, items)
+- `src/audio.ts`: sound, also made from code
 - `src/sim/`: game logic in flat world coordinates, on a fixed timestep
 - `src/render/`: projection, art and drawing. All art is generated from code at load
 
