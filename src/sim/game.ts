@@ -1,7 +1,7 @@
 import { TUNING } from '../config.ts';
 import type { LevelDef, PatrolDef, PatrolPoint } from '../level.ts';
 import { angleDiff, GHOST_VISION, GROUND_VISION, hasLine, inCone, SCOUT_VISION, type Vision } from './sight.ts';
-import { buildSolids, isFree, resolveCircle, type Solid } from './world.ts';
+import { buildSolids, isFree, resolveCircle, sandHeight, type Solid } from './world.ts';
 
 const DEG = Math.PI / 180;
 
@@ -44,6 +44,8 @@ export interface Player {
   lifting: number;
   /** How far the load is tipping: -1 over to his left, 0 steady, 1 over to his right. */
   tip: number;
+  /** How deep the sand is underfoot, 0 on firm ground to 1. */
+  sand: number;
   /** Seconds left on one knee after losing his balance, or 0. */
   stumbling: number;
   cover: Cover;
@@ -89,6 +91,8 @@ export interface GameState {
   nightfall: boolean;
   /** 0 in the last sunlight, 1 in full dark. */
   night: number;
+  /** Seconds since the title came up over the road, or -1 before that. */
+  title: number;
   /** How many times something has hit the ground, and where and how long ago the last one was. */
   drops: number;
   noise: { x: number; y: number; age: number } | null;
@@ -200,10 +204,10 @@ export class Game {
   private fresh(): GameState {
     const { start } = this.level;
     return {
-      phase: 'playing', time: 0, phaseTime: 0, caughtBy: -1, nightfall: false, night: 0, drops: 0, noise: null,
+      phase: 'playing', time: 0, phaseTime: 0, caughtBy: -1, nightfall: false, night: 0, title: -1, drops: 0, noise: null,
       player: {
         x: start.x, y: start.y, vx: 0, vy: 0, facing: start.facing * DEG,
-        crouched: false, walked: 0, speed: 0, lifting: 0, tip: 0, stumbling: 0, cover: 'hidden',
+        crouched: false, walked: 0, speed: 0, lifting: 0, tip: 0, sand: 0, stumbling: 0, cover: 'hidden',
       },
       enemies: this.level.patrols.map(createEnemy),
       items: this.level.items.map((i) => ({
@@ -238,6 +242,8 @@ export class Game {
     s.time += dt;
     if (s.nightfall && s.night < 1) s.night = stepNight(s.night, s.enemies, dt);
     this.stepPlayer(c, dt);
+    if (s.title >= 0) s.title += dt;
+    else if (s.player.y > this.level.road.titleAt && carriedWeight(s.items) > 0) s.title = 0;
     this.stepItems(dt);
     if (s.phase !== 'playing') return;
     this.stepEnemies(dt);
@@ -254,7 +260,10 @@ export class Game {
     const T = TUNING.player;
     const p = this.state.player;
     const kg = carriedWeight(this.state.items);
-    const factor = loadFactor(kg);
+    const D = TUNING.dunes;
+    const z = sandHeight(this.level, p.x, p.y);
+    p.sand = Math.min(1, z / D.deep);
+    let factor = loadFactor(kg);
     const faced = p.facing;
 
     const item = c.use ? this.itemInReach() : null;
@@ -273,6 +282,10 @@ export class Game {
     let wx = sx + sy, wy = sy - sx;
     const len = Math.hypot(wx, wy);
     const moving = len > 0 && p.lifting <= 0 && p.stumbling <= 0;
+    if (moving && p.sand > 0) {
+      const slope = (sandHeight(this.level, p.x + (wx / len) * 0.3, p.y + (wy / len) * 0.3) - z) / 0.3;
+      factor *= (1 - D.drag * p.sand) * (1 - D.climb * Math.max(0, slope));
+    }
     const top = (p.crouched ? T.crouchSpeed : T.walkSpeed) * factor;
     if (moving) {
       wx = (wx / len) * top;
@@ -312,8 +325,11 @@ export class Game {
     // Turning left throws the weight to the right, and the other way round.
     p.tip -= (turned / (Math.PI / 2)) * B.tipPerQuarterTurn * load * pace * (p.crouched ? B.crouchFactor : 1);
     p.tip += (Number(c.leanRight) - Number(c.leanLeft)) * B.leanRate * dt;
+    // Sand gives way under one foot, then the other.
+    p.tip += Math.sin(p.walked * 2.3) * Math.cos(p.walked * 0.7) * TUNING.dunes.sway * p.sand * load * Math.min(1, pace) * dt;
     const size = Math.abs(p.tip);
-    if (size <= B.steadyZone || pace < 0.05) p.tip -= Math.sign(p.tip) * Math.min(size, B.settleRate * dt);
+    const settle = pace < 0.05 ? B.settleRate : B.settleRate * (1 - TUNING.dunes.unsteady * p.sand);
+    if (size <= B.steadyZone || pace < 0.05) p.tip -= Math.sign(p.tip) * Math.min(size, settle * dt);
     else p.tip += p.tip * B.growth * load * Math.min(1, pace) * dt;
     if (Math.abs(p.tip) >= 1) {
       this.dropLoad(Math.sign(p.tip));

@@ -1,5 +1,7 @@
 import { TUNING } from './config.ts';
+import type { LevelDef } from './level.ts';
 import { isoX, isoY, snap, TX, TY } from './render/iso.ts';
+import { levelDepth } from './sim/world.ts';
 
 /** Steps to wait before turning back again, and the fastest pan in pixels per step. */
 const TURN_REST = 12;
@@ -29,15 +31,22 @@ export class Camera {
   private placed = 0;
   private readonly bounds: { x0: number; y0: number; x1: number; y1: number };
 
-  constructor(levelW: number, levelH: number) {
+  /** Left edge and middle row of the view over the block itself, which the backdrop is composed for. */
+  readonly home: { x: number; y: number };
+
+  constructor(level: LevelDef) {
     const m = TUNING.camera.margin;
-    this.bounds = { x0: isoX(0, levelH) - m, x1: isoX(levelW, 0) + m, y0: -m - 34, y1: isoY(levelW, levelH) + m + 20 };
+    const depth = levelDepth(level);
+    this.bounds = {
+      x0: isoX(0, depth) - m, x1: isoX(level.width, 0) + m, y0: -m - 34,
+      y1: Math.max(isoY(level.width, level.height), isoY(level.road.x1, depth)) + m + 20,
+    };
+    this.home = { x: isoX(0, level.height) - m, y: (this.bounds.y0 + isoY(level.width, level.height) + m + 20) / 2 };
   }
 
   get minX(): number { return this.bounds.x0; }
   /** How far the camera can travel sideways for a given view width. */
   travel(vw: number): number { return Math.max(0, this.bounds.x1 - this.bounds.x0 - vw); }
-  get midY(): number { return (this.bounds.y0 + this.bounds.y1) / 2; }
 
   /** Cuts straight to him. */
   jump(): void {

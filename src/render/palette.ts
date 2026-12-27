@@ -61,6 +61,11 @@ export const RAMPS = {
   jacketA: ramp('1f1b2e 2f2434 583a40 7f5444 a97650 d29c62 edc682'),
   jacketB: ramp('12101c 28101f 46323c 6d4a4a 99694f c08a5c e6b987'),
   jacketC: ramp('1f1b2e 26343a 3c4a3c 5f6440 8e8644 c0a850 e2cc70'),
+  sand: ramp('2f2434 4a3644 6d4f50 95705c c0966a e2be80 f8dfa4'),
+  puddle: ramp('10141f 18202f 22304a 33476a 51698c 8a93a4 cbb8a8'),
+  // Lamplight at the end of the road, which night does not touch.
+  glow: ramp('b8662a d08436 e6a044 f4ba58 fcd276 ffe69c fff4c4'),
+  lamplit: ramp('2a1c26 43292a 5e3a2e 7c4f34 9c683c ba8248 d49c58'),
   steel: ramp('1f1b2e 44505e 6b8088 93a8a4 c3cbb0 f0e2b8 fdeab0'),
 } satisfies Record<string, number[]>;
 
@@ -95,6 +100,11 @@ export const C = {
   star: color('cfd8f0'),
   starDim: color('56608c'),
   moonSea: color('a3aed0'),
+  rain: color('6c84a8'),
+  rainDim: color('3c4c72'),
+  splash: color('a8bcd8'),
+  title: color('f4ecd6'),
+  titleLow: color('c8bcae'),
   ghost: ramp('16343e 27565c 47868a 7cbcb4 b8e6d6 eefff2'),
   cloudLit: color('f59a62'),
   far: ramp('a95a64 874866 c0685f'),
@@ -107,7 +117,7 @@ function blend(c: number, t: number, k: number): number {
   return (0xff000000 | ch(16) | ch(8) | ch(0)) >>> 0;
 }
 
-for (const c of [...C.night, C.star, C.starDim, C.moonSea, ...C.ghost]) nocturnal.add(c);
+for (const c of [...RAMPS.glow, ...RAMPS.lamplit, ...C.night, C.star, C.starDim, C.moonSea, ...C.ghost]) nocturnal.add(c);
 
 const abgr = (hex: number) => ((hex & 255) << 16) | (hex & 0xff00) | (hex >> 16);
 

@@ -336,6 +336,23 @@ function prop(base: Mesh, tall: Mesh, d: PropDef, i: number): void {
       b.use('metal').line([0.75, -0.75, H + 0.55], [0.75, 0.75, H + 0.55]);
       break;
     }
+    case 'shelter': {
+      // Half a concrete box, open toward the road, with a lamp burning inside.
+      b.use('concrete').box(-1.2, -2.2, 0, 1.2, 2.2, 0.08);
+      b.use('plaster', TAG_WALL).box(-1.2, -2.2, 0, -1.0, 2.2, 2.2).box(-1.2, -2.2, 0, 1.15, -2.0, 2.2).box(-1.2, 2.0, 0, 1.15, 2.2, 2.2);
+      b.use('concrete').box(-1.35, -2.35, 2.2, 1.45, 2.35, 2.42);
+      b.use('glow').box(-1.0, -2.0, 0.08, -0.96, 2.0, 2.2).box(-0.96, -2.0, 0.08, 1.1, 2.0, 0.1).box(-0.96, -2.0, 0.1, 1.0, -1.96, 2.2);
+      b.use('wood').box(-0.95, -1.9, 0.1, -0.5, -0.3, 0.5).box(-0.95, 0.9, 1.1, -0.6, 1.9, 1.16).box(-0.95, 0.9, 1.6, -0.6, 1.9, 1.66);
+      b.use('crate').box(-0.9, -1.7, 0.5, -0.45, -1.1, 0.9).box(-0.85, -0.95, 0.5, -0.45, -0.45, 0.82);
+      for (let k = 0; k < 4; k++) b.use((['paintTeal', 'rust', 'paintCream', 'paintRed'] as const)[k]).box(-0.88, 1.0 + k * 0.22, k % 2 ? 1.16 : 1.66, -0.7, 1.14 + k * 0.22, k % 2 ? 1.42 : 1.9);
+      b.use('metal').line([0.2, 0.2, 2.2], [0.2, 0.2, 1.85]);
+      b.use('glow').box(0.1, 0.1, 1.6, 0.3, 0.3, 1.85);
+      // A mast to find it by.
+      b.use('metal').box(-0.9, 1.7, 2.42, -0.84, 1.76, 4.6);
+      b.use('roll').tri([-0.84, 1.73, 4.5], [-0.84, 1.73, 4.05], [-0.1, 1.6, 4.2]);
+      b.use('glow').box(-0.95, 1.65, 4.6, -0.79, 1.81, 4.76);
+      break;
+    }
     case 'tree':
       tree(b, r);
       break;
@@ -426,9 +443,7 @@ export function buildMeshes(level: LevelDef, base: Mesh, tall: Mesh): void {
   level.props.forEach((p, i) => prop(base, tall, p, i));
 
   // The way in: planks over the gap, and a pole with a pale rag on each side.
-  const { exit } = level;
-  const cy = (exit.y0 + exit.y1) / 2;
-  const b = new Builder(base, 0, cy);
+  const b = new Builder(base, 0, level.start.y);
   b.use('wood');
   const r = rng(77);
   for (let k = 0; k < 5; k++) b.box(-1.9 + r() * 0.5, -1.0 + k * 0.4, 0.0, 1.5 + r() * 0.5, -0.66 + k * 0.4, 0.07);

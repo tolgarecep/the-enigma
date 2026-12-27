@@ -29,6 +29,7 @@ export const PROP_SHAPES: Record<PropKind, [number, number, number, number, numb
   slab: [[-1.5, -0.5, 1.5, 0.5, 1.08]],
   tower: [[-0.7, -0.7, 0.7, 0.7, TUNING.scout.towerHeight]],
   tree: [[-0.2, -0.2, 0.2, 0.2, 0.3]],
+  shelter: [[-1.2, -2.2, 1.2, 2.2, 2.4]],
 };
 
 export interface WallRun { x0: number; y0: number; x1: number; y1: number; kind: string }
@@ -79,9 +80,32 @@ export function buildSolids(level: LevelDef): Solid[] {
 /** How close to the broken edge of the block anyone can walk. */
 export const EDGE_INSET = 0.95;
 
+/** The level's full extent along y, road included. */
+export const levelDepth = (l: LevelDef): number => Math.max(l.height, l.road.y1);
+
+/** Distance from the outer edge of the ground: the block and the road leading off it. */
+export const edgeDistance = (l: LevelDef, x: number, y: number): number => Math.max(
+  Math.min(x, y, l.width - x, l.height - y),
+  Math.min(x - l.road.x0, y, l.road.x1 - x, l.road.y1 - y),
+);
+
+/** Height of the sand here, 0 off the dunes. */
+export function sandHeight(l: LevelDef, x: number, y: number): number {
+  let z = 0;
+  for (const d of l.road.dunes) {
+    const b = 1 - ((x - d.x) / d.rx) ** 2 - ((y - d.y) / d.ry) ** 2;
+    if (b > 0) z = Math.max(z, d.h * b * b * (3 - 2 * b));
+  }
+  return z;
+}
+
+/** How hard it rains here, 0 to 1. */
+export const rainAt = (l: LevelDef, y: number): number =>
+  Math.max(0, Math.min(1, (y - l.road.rain.from) / (l.road.rain.full - l.road.rain.from)));
+
 /** Is there room for a circle here? */
 export function isFree(x: number, y: number, r: number, solids: Solid[], level: LevelDef): boolean {
-  return x >= EDGE_INSET && y >= EDGE_INSET && x <= level.width - EDGE_INSET && y <= level.height - EDGE_INSET &&
+  return edgeDistance(level, x, y) >= EDGE_INSET &&
     solids.every((s) => s.z0 > 0.5 ||
       Math.hypot(x - Math.max(s.x0, Math.min(x, s.x1)), y - Math.max(s.y0, Math.min(y, s.y1))) >= r);
 }
@@ -114,6 +138,13 @@ export function resolveCircle(p: { x: number; y: number }, r: number, solids: So
     }
     if (!moved) break;
   }
-  p.x = Math.max(EDGE_INSET, Math.min(level.width - EDGE_INSET, p.x));
-  p.y = Math.max(EDGE_INSET, Math.min(level.height - EDGE_INSET, p.y));
+  if (edgeDistance(level, p.x, p.y) >= EDGE_INSET) return;
+  // Off the edge: back to the nearest point of the block or of the road.
+  const { road } = level, { x, y } = p;
+  let best = Infinity;
+  for (const [x0, x1, y1] of [[0, level.width, level.height], [road.x0, road.x1, road.y1]]) {
+    const cx = Math.max(x0 + EDGE_INSET, Math.min(x1 - EDGE_INSET, x)), cy = Math.max(EDGE_INSET, Math.min(y1 - EDGE_INSET, y));
+    const d = Math.hypot(cx - x, cy - y);
+    if (d < best) { best = d; p.x = cx; p.y = cy; }
+  }
 }

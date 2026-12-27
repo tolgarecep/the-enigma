@@ -49,10 +49,57 @@ export function crateSound(ctx: BaseAudioContext, out: AudioNode, broken: boolea
   }
 }
 
+/** A low chord that swells under the title and dies away with it. */
+export function titleSound(ctx: BaseAudioContext, out: AudioNode): void {
+  const T = TUNING.title, now = ctx.currentTime, peak = now + T.bars + T.appear, end = peak + T.hold + T.vanish + T.bars;
+  const soft = ctx.createBiquadFilter(), g = ctx.createGain();
+  soft.type = 'lowpass';
+  soft.frequency.setValueAtTime(180, now);
+  soft.frequency.linearRampToValueAtTime(900, peak);
+  soft.frequency.linearRampToValueAtTime(160, end);
+  g.gain.setValueAtTime(0, now);
+  g.gain.linearRampToValueAtTime(0.5, peak);
+  g.gain.setValueAtTime(0.5, peak + T.hold * 0.5);
+  g.gain.linearRampToValueAtTime(0, end);
+  soft.connect(g).connect(out);
+  // An open fifth on D with a minor third far above, each note doubled slightly out of tune.
+  for (const [note, level] of [[36.7, 0.3], [73.4, 0.3], [110, 0.2], [146.8, 0.14], [174.6, 0.1], [293.7, 0.05]]) {
+    for (const detune of [-5, 6]) {
+      const o = ctx.createOscillator(), v = ctx.createGain();
+      o.type = note < 100 ? 'triangle' : 'sawtooth';
+      o.frequency.value = note;
+      o.detune.value = detune;
+      v.gain.value = level;
+      o.connect(v).connect(soft);
+      o.start(now);
+      o.stop(end);
+    }
+  }
+}
+
+/** Steady rain: endless hiss with the harshness taken off. Returns its volume control. */
+function rainLoop(ctx: AudioContext, out: AudioNode): GainNode {
+  const b = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (Math.random() < 0.002 ? 1.6 : 0.5);
+  const n = ctx.createBufferSource(), low = ctx.createBiquadFilter(), high = ctx.createBiquadFilter(), g = ctx.createGain();
+  n.buffer = b;
+  n.loop = true;
+  low.type = 'lowpass';
+  low.frequency.value = 3200;
+  high.type = 'highpass';
+  high.frequency.value = 350;
+  g.gain.value = 0;
+  n.connect(low).connect(high).connect(g).connect(out);
+  n.start();
+  return g;
+}
+
 /** Browsers only allow sound once a key has been pressed, so it is set up on the first one. */
 export class Sound {
   private ctx: AudioContext | null = null;
   private out: GainNode | null = null;
+  private wet: GainNode | null = null;
+  private swell: GainNode | null = null;
 
   constructor() {
     const wake = () => {
@@ -65,6 +112,29 @@ export class Sound {
       if (this.ctx.state !== 'running') void this.ctx.resume();
     };
     addEventListener('keydown', wake);
+  }
+
+  /** Called every frame with how hard it is raining, 0 to 1. */
+  rain(amount: number): void {
+    if (!this.ctx || !this.out) return;
+    if (!this.wet) {
+      if (amount === 0) return;
+      this.wet = rainLoop(this.ctx, this.out);
+    }
+    this.wet.gain.setTargetAtTime(amount * 0.3, this.ctx.currentTime, 0.3);
+  }
+
+  title(): void {
+    if (!this.ctx || !this.out) return;
+    this.swell = this.ctx.createGain();
+    this.swell.connect(this.out);
+    titleSound(this.ctx, this.swell);
+  }
+
+  /** Cuts anything still ringing, for a restart. */
+  hush(): void {
+    this.swell?.disconnect();
+    this.swell = null;
   }
 
   crate(broken: boolean): void {

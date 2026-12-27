@@ -1,4 +1,4 @@
-import { crateSound, Sound } from './audio.ts';
+import { crateSound, Sound, titleSound } from './audio.ts';
 import { Camera } from './camera.ts';
 import { TUNING } from './config.ts';
 import { Input } from './input.ts';
@@ -7,6 +7,7 @@ import { bakeAll } from './render/figure.ts';
 import { Renderer, type Frame, type Pose } from './render/renderer.ts';
 import { buildWorldArt } from './render/worldArt.ts';
 import { Game } from './sim/game.ts';
+import { rainAt } from './sim/world.ts';
 
 const DT = 1 / TUNING.tickRate;
 const canvas = document.getElementById('game') as HTMLCanvasElement;
@@ -15,7 +16,7 @@ async function main(): Promise<void> {
   const game = new Game(LEVEL);
   const input = new Input();
   const sound = new Sound();
-  const camera = new Camera(LEVEL.width, LEVEL.height);
+  const camera = new Camera(LEVEL);
 
   // Draw the room, letting the page breathe between stages.
   const build = buildWorldArt(LEVEL, game.solids);
@@ -40,6 +41,7 @@ async function main(): Promise<void> {
 
   const restart = () => {
     game.reset();
+    sound.hush();
     camera.jump();
     renderer.reset();
     before = after = snapshot();
@@ -57,10 +59,11 @@ async function main(): Promise<void> {
     while (debt >= DT) {
       debt -= DT;
       before = after;
-      const { drops } = game.state;
+      const { drops, title } = game.state;
       game.step(input.take(), DT);
       const { player, phase } = game.state;
       if (game.state.drops > drops) sound.crate(phase === 'broken');
+      if (title < 0 && game.state.title >= 0) sound.title();
       camera.step(player.vx, player.vy, DT);
       after = snapshot();
     }
@@ -70,6 +73,7 @@ async function main(): Promise<void> {
     });
     const frame: Frame = { man: mix(before.man, after.man), enemies: before.enemies.map((e, i) => mix(e, after.enemies[i])) };
     camera.place(frame.man.x, frame.man.y, renderer.vw, renderer.vh);
+    sound.rain(rainAt(LEVEL, frame.man.y));
     renderer.draw(game, frame, now / 1000);
     if (performance.now() - now < 9) bakery.next();
     requestAnimationFrame(tick);
@@ -77,7 +81,7 @@ async function main(): Promise<void> {
   requestAnimationFrame(tick);
 
   // Handle for automated checks. Not present in production builds.
-  if (import.meta.env.DEV) Object.assign(window, { enigma: { game, camera, renderer, sound, crateSound } });
+  if (import.meta.env.DEV) Object.assign(window, { enigma: { game, camera, renderer, sound, crateSound, titleSound } });
 }
 
 void main();
