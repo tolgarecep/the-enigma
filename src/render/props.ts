@@ -383,15 +383,15 @@ function walls(level: LevelDef, base: Mesh, tall: Mesh): void {
         // Broken edges step down toward openings and low stretches.
         const edge = (lowSide(prev) ? Math.max(0, 1 - s * 0.45) : 0) + (lowSide(next) ? Math.max(0, 1 - (3 - s) * 0.45) : 0);
         if (kind === '#' || kind === 'T') {
-          const top = (kind === 'T' ? WALL_HEIGHT.T + 0.2 - j * 1.1 : WALL_HEIGHT['#'] + 0.12 - j * 0.38) - edge * (kind === 'T' ? 0.9 : 0.42);
+          const top = level.indoor ? WALL_HEIGHT['#'] : (kind === 'T' ? WALL_HEIGHT.T + 0.2 - j * 1.1 : WALL_HEIGHT['#'] + 0.12 - j * 0.38) - edge * (kind === 'T' ? 0.9 : 0.42);
           const q = put(tall, a, b, 0, top);
-          if (r() < 0.16) rebar(q, a, 0, top, r, 2, 0.3);
+          if (r() < 0.16 && !level.indoor) rebar(q, a, 0, top, r, 2, 0.3);
         } else if (kind === '-') {
           put(base, a, b, 0, 0.98 + (j - 0.5) * 0.3);
           if (r() < 0.12) rebar(new Builder(base, w.x, w.y, w.dir === 'y'), a, 0, 1.0, r, 1, 0.1);
         } else {
           put(tall, a, b, 0, WALL_HEIGHT.sill);
-          put(tall, a, b, WALL_HEIGHT.lintel, WALL_HEIGHT['#'] + 0.12 - j * 0.3);
+          put(tall, a, b, WALL_HEIGHT.lintel, WALL_HEIGHT['#'] + (level.indoor ? 0 : 0.12 - j * 0.3));
         }
       }
       if (kind === 'w') {
@@ -400,12 +400,14 @@ function walls(level: LevelDef, base: Mesh, tall: Mesh): void {
         const wood: Material = w.skin === 'shop' ? 'paintTeal' : 'wood';
         if (prev !== 'w') put(tall, i, i + 0.07, WALL_HEIGHT.sill, WALL_HEIGHT.lintel, wood, TAG_PLAIN, 0.1);
         put(tall, i + 0.95, i + 1.02, WALL_HEIGHT.sill, WALL_HEIGHT.lintel, wood, TAG_PLAIN, next === 'w' ? 0.06 : 0.1);
+        if (level.indoor) continue;
         const g = new Builder(tall, w.x, w.y, w.dir === 'y').use('glass');
         const z0 = WALL_HEIGHT.sill + 0.05, z1 = WALL_HEIGHT.lintel;
         g.tri([i + 0.07, 0, z0], [i + 0.3 + r() * 0.4, 0, z0], [i + 0.07, 0, z0 + 0.2 + r() * 0.5]);
         if (r() < 0.7) g.tri([i + 0.95, 0, z1], [i + 0.95 - r() * 0.5, 0, z1], [i + 0.95, 0, z1 - 0.2 - r() * 0.4]);
       }
     }
+    if (level.indoor) return;
     // Fallen masonry along the foot of broken stretches.
     const f = new Builder(base, w.x, w.y, w.dir === 'y');
     for (let i = 0; i < w.plan.length; i++) {
@@ -442,6 +444,8 @@ export function buildMeshes(level: LevelDef, base: Mesh, tall: Mesh): void {
   walls(level, base, tall);
   level.props.forEach((p, i) => prop(base, tall, p, i));
 
+  if (level.indoor) return;
+
   // The way in: planks over the gap, and a pole with a pale rag on each side.
   const b = new Builder(base, 0, level.start.y);
   b.use('wood');
@@ -453,4 +457,73 @@ export function buildMeshes(level: LevelDef, base: Mesh, tall: Mesh): void {
     b.use('roll');
     b.tri([1.0, y, 1.85], [1.0, y, 1.45], [1.75, y - 0.1, 1.55]).tri([1.0, y, 1.45], [1.55, y - 0.05, 1.3], [1.75, y - 0.1, 1.55]);
   }
+}
+
+/** Everything in the safehouse. `shine` is for light itself: panes and flames. */
+export function furnish(m: Mesh, shine: Mesh): void {
+  const b = new Builder(m), l = new Builder(shine), r = rng(51);
+  // Morning behind the windows, with bars across them.
+  l.use('glow').box(-0.5, 1.9, 0.9, -0.42, 6.2, 2.05);
+  b.use('wood');
+  for (const y of [2.5, 3.0, 3.5, 5.5]) b.box(-0.05, y - 0.025, 0.98, 0.03, y + 0.025, 1.95);
+  for (const [y0, y1] of [[2, 4], [5, 6]]) b.box(-0.05, y0, 1.42, 0.03, y1, 1.47);
+  // The door, left standing open into the room, and a mat.
+  b.use('paintTeal', TAG_PAINT).hexa([[4.95, 0.2], [5.03, 0.2], [4.72, 1.05], [4.64, 1.05]], 0.02, 2.02);
+  b.use('metal').box(4.72, 0.95, 1.0, 4.82, 1.0, 1.06);
+  b.use('packDark').box(5.1, 0.3, 0, 5.9, 0.8, 0.03);
+  l.use('none').box(4.98, -0.3, 0, 6.02, -0.24, 2.2);
+
+  // Cot under the windows: frame, mattress, a blanket thrown half off, a pillow.
+  b.use('metal');
+  for (const [x, y] of [[0.36, 2.75], [1.36, 2.75], [0.36, 5.15], [1.36, 5.15]]) b.box(x - 0.04, y - 0.04, 0, x + 0.04, y + 0.04, 0.62);
+  b.box(0.32, 2.75, 0.28, 1.4, 5.15, 0.34);
+  b.use('white').box(0.34, 2.8, 0.34, 1.38, 5.1, 0.5);
+  b.use('coat').box(0.33, 3.6, 0.36, 1.42, 5.12, 0.55).box(1.36, 4.35, 0.08, 1.44, 5.1, 0.5);
+  b.use('roll').hexa([[0.42, 2.86], [1.28, 2.86], [1.28, 3.26], [0.42, 3.26]], 0.5, 0.64, [[0.5, 2.92], [1.2, 2.92], [1.2, 3.2], [0.5, 3.2]]);
+
+  // Desk along the back wall: radio, lamp, mug, papers.
+  b.use('wood').box(1.5, 0.28, 0.78, 3.5, 1.05, 0.86).box(1.56, 0.34, 0, 1.66, 1.0, 0.78).box(2.85, 0.34, 0.1, 3.42, 1.0, 0.78);
+  b.use('metal').box(3.05, 1.0, 0.36, 3.22, 1.03, 0.4).box(3.05, 1.0, 0.62, 3.22, 1.03, 0.66);
+  b.use('coat').box(2.8, 0.36, 0.86, 3.35, 0.68, 1.22);
+  b.use('steel').box(2.86, 0.68, 0.94, 3.05, 0.7, 1.14).line([3.28, 0.45, 1.22], [3.44, 0.4, 1.85]);
+  l.use('glow').box(3.12, 0.68, 1.06, 3.3, 0.7, 1.12);
+  b.use('steel').box(2.3, 0.45, 0.86, 2.46, 0.61, 0.9).box(2.36, 0.51, 0.9, 2.4, 0.55, 1.2);
+  b.use('sign').hexa([[2.2, 0.36], [2.56, 0.36], [2.56, 0.72], [2.2, 0.72]], 1.16, 1.34, [[2.3, 0.46], [2.46, 0.46], [2.46, 0.62], [2.3, 0.62]]);
+  l.use('glow').box(2.24, 0.4, 1.12, 2.52, 0.73, 1.17);
+  b.use('white').chunk(1.95, 0.68, 0.86, 0.17, 0.12, 0.012, 0.3, 0).chunk(1.8, 0.55, 0.875, 0.15, 0.11, 0.012, -0.2, 0);
+  b.use('paintTeal').box(2.62, 0.82, 0.86, 2.71, 0.91, 0.97);
+  // Stool.
+  b.use('wood').drum(2.3, 1.55, 0.42, 0.2, 0.06, 'z');
+  for (const [x, y] of [[-0.12, -0.12], [0.12, -0.12], [0.12, 0.12], [-0.12, 0.12]]) b.box(2.3 + x - 0.02, 1.55 + y - 0.02, 0, 2.3 + x + 0.02, 1.55 + y + 0.02, 0.42);
+  // Maps pinned over the desk, with a thread between two places.
+  b.use('white').box(1.6, 0.21, 1.42, 2.5, 0.23, 2.08);
+  b.use('roll').box(2.6, 0.21, 1.5, 3.1, 0.23, 1.98);
+  b.use('grass').box(1.7, 0.23, 1.5, 2.0, 0.235, 1.8).box(2.12, 0.23, 1.72, 2.36, 0.235, 1.98);
+  b.use('sign').box(1.78, 0.235, 1.84, 1.84, 0.25, 1.9).box(2.28, 0.235, 1.54, 2.34, 0.25, 1.6).line([1.81, 0.25, 1.87], [2.31, 0.25, 1.57]);
+
+  // Shelves by the door, and what he has brought back.
+  b.use('metal').box(6.4, 0.24, 0, 6.46, 0.7, 2.0).box(8.2, 0.24, 0, 8.26, 0.7, 2.0);
+  const goods: Material[] = ['crate', 'paintCream', 'paintTeal', 'rust', 'wood', 'white'];
+  for (let k = 0; k < 4; k++) {
+    const z = 0.12 + k * 0.6;
+    b.use('wood').box(6.4, 0.24, z, 8.26, 0.7, z + 0.05);
+    if (k === 3) continue;
+    for (let q = 0; q < 6; q++) {
+      if (r() < 0.25) continue;
+      const x = 6.52 + q * 0.28;
+      b.use(goods[Math.floor(r() * goods.length)]).box(x, 0.32, z + 0.05, x + 0.16 + r() * 0.08, 0.56 + r() * 0.1, z + 0.2 + r() * 0.24);
+    }
+  }
+  b.use('crate').box(8.0, 1.3, 0, 8.7, 1.95, 0.52);
+  b.use('crateBand').box(8.12, 1.28, 0, 8.2, 1.97, 0.54).box(8.5, 1.28, 0, 8.58, 1.97, 0.54);
+  b.use('crate').chunk(8.35, 1.62, 0.54, 0.26, 0.24, 0.36, 0.35, 0);
+  // A small stove, its flue going up and out.
+  b.use('rust', TAG_PAINT).drum(8.2, 3.6, 0.16, 0.34, 0.6, 'z', 12);
+  b.use('metal').drum(8.2, 3.6, 0.76, 0.37, 0.05, 'z', 12).drum(8.2, 3.6, 0.8, 0.075, 1.5, 'z', 8);
+  for (const [x, y] of [[-0.2, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2]]) b.box(8.2 + x - 0.03, 3.6 + y - 0.03, 0, 8.2 + x + 0.03, 3.6 + y + 0.03, 0.18);
+  l.use('glow').box(8.08, 3.93, 0.32, 8.32, 3.96, 0.5);
+  b.use('paintCream').drum(8.12, 3.62, 0.82, 0.13, 0.16, 'z', 10);
+  // A plant that is doing its best.
+  b.use('sign').drum(0.75, 6.2, 0, 0.18, 0.3, 'z', 10);
+  for (let k = 0; k < 3; k++) weeds(m, 0.72 + k * 0.03, 6.2, r, 1.7);
 }

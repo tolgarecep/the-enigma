@@ -4,7 +4,7 @@ import { edgeDistance, levelDepth, rainAt, sandHeight, type Solid } from '../sim
 import { bayer, hash, isoX, noise, rng, SUN, TX, TY } from './iso.ts';
 import { MAT, RAMP_TABLE } from './palette.ts';
 import { GLYPHS } from './font.ts';
-import { buildMeshes, TAG_CLIFF, TAG_GROUND, TAG_PAINT, TAG_SHOP, TAG_WALL, weeds } from './props.ts';
+import { buildMeshes, furnish, TAG_PLAIN, TAG_CLIFF, TAG_GROUND, TAG_PAINT, TAG_SHOP, TAG_WALL, weeds } from './props.ts';
 import { GBuffer, Mesh, SunMap } from './raster.ts';
 
 /** The whole room drawn once, with everything the renderer needs to put people into it. */
@@ -37,6 +37,33 @@ function groundAt(level: LevelDef, x: number, y: number): boolean {
   if (e > 0.85) return true;
   const n = noise(x * 0.9, y * 0.9, 11) * 0.6 + noise(x * 3, y * 3, 12) * 0.4;
   return e > n * 1.05 - 0.2;
+}
+
+/** A plain floor with a boarded edge. */
+function flooring(level: LevelDef, m: Mesh): void {
+  const { width: W, height: H } = level;
+  m.mat = MAT.wood;
+  m.tag = TAG_GROUND;
+  m.quad([0, 0, 0], [W, 0, 0], [W, H, 0], [0, H, 0]);
+  m.tag = TAG_PLAIN;
+  m.box(-0.2, -0.2, -0.3, W + 0.06, H + 0.06, -0.02);
+}
+
+/** Boards, a worn rug, and lamplight from the desk. */
+function indoorSurface(x: number, y: number): void {
+  const px = Math.floor(x * 16), py = Math.floor(y * 16), fine = noise(x * 2.4, y * 2.4, 63) - 0.5;
+  const plank = Math.floor(y * 2.9), along = x + hash(plank, 1, 121) * 4;
+  out.mat = MAT.wood;
+  out.add = 0.1 + (hash(plank, Math.floor(along / 2.6), 122) - 0.5) * 0.8 + (noise(x * 2, y * 14, 123) - 0.5) * 0.7 - ((y * 2.9) % 1 < 0.13 || along % 2.6 < 0.06 ? 0.9 : 0);
+  const u = (x - 4.6) / 1.9, v = (y - 4.5) / 1.35, fray = (hash(Math.floor(y * 16), 3, 124) - 0.5) * 0.05;
+  if (Math.abs(u) < 1 + fray && Math.abs(v) < 1) {
+    const rim = Math.max(Math.abs(u), Math.abs(v)), diamond = (Math.abs(((x * 1.6 + 9) % 1) - 0.5) + Math.abs(((y * 1.6 + 9) % 1) - 0.5)) < 0.3;
+    out.mat = rim > 0.93 ? MAT.white : rim > 0.8 ? MAT.coat : diamond ? MAT.pack : MAT.sign;
+    out.add = -0.3 + fine * 0.9 + ((px + py) & 1 ? 0.15 : 0) - (noise(x * 1.7, y * 1.7, 125) > 0.66 ? 0.6 : 0);
+    return;
+  }
+  const d = Math.hypot(x - 2.4, y - 1.0);
+  if (1.1 - d / 1.9 > bayer(px, py)) { out.mat = MAT.lamplit; out.add = 1.9 - d * 0.9 + fine * 0.6 - ((y * 2.9) % 1 < 0.13 ? 0.7 : 0); }
 }
 
 function ground(level: LevelDef, m: Mesh): void {
@@ -190,6 +217,7 @@ function surface(level: LevelDef, mat: number, tag: number, x: number, y: number
   out.mat = mat;
   out.add = 0;
   const seed = tag;
+  if (tag === TAG_GROUND && level.indoor) return indoorSurface(x, y);
   if (tag === TAG_GROUND && y > level.height) return roadSurface(level, x, y, z);
   if (tag === TAG_GROUND) {
     let kind = 'asphalt', fl = null;
@@ -305,17 +333,29 @@ function brick(a: number, b: number, seed: number): number {
 
 export function* buildWorldArt(level: LevelDef, solids: Solid[]): Generator<void, WorldArt> {
   const base = new Mesh(), tall = new Mesh();
-  ground(level, base);
-  buildMeshes(level, base, tall);
-  signs(level, tall);
-  litter(level, solids, base);
-  roadside(level, solids, base);
+  /** Seen but not in the sun's way, and in its way but not seen. */
+  const shine = new Mesh(), hidden = new Mesh();
+  if (level.indoor) {
+    const { width: W, height: H } = level;
+    flooring(level, base);
+    buildMeshes(level, base, tall);
+    furnish(base, shine);
+    hidden.box(-0.4, -0.4, 2.33, W + 0.4, H + 0.4, 2.5);
+    hidden.box(-0.4, H, 0, W + 0.4, H + 0.2, 2.5);
+  } else {
+    ground(level, base);
+    buildMeshes(level, base, tall);
+    signs(level, tall);
+    litter(level, solids, base);
+    roadside(level, solids, base);
+  }
   yield;
 
   const deep = levelDepth(level);
   const sun = new SunMap(level.width, deep, 5);
   sun.add(base);
   sun.add(tall);
+  sun.add(hidden);
   yield;
 
   // Darkening where the floor meets walls and props.
@@ -377,6 +417,7 @@ export function* buildWorldArt(level: LevelDef, solids: Solid[]): Generator<void
   const g1 = new GBuffer(ox, oy, w, h);
   g1.draw(base);
   g1.draw(tall);
+  g1.draw(shine);
   yield;
   const drawn = g1.depth.slice();
   const full = shade(g1);
@@ -392,6 +433,8 @@ export function* buildWorldArt(level: LevelDef, solids: Solid[]): Generator<void
   low.mat = MAT.asphalt;
   low.tag = 3;
   for (const s of solids) if (s.z0 === 0 && s.z1 > 1.7 && s.z1 !== TUNING.scout.towerHeight) low.box(s.x0, s.y0, CUT - 0.02, s.x1, s.y1, CUT + 0.02);
+  // Nothing hides him indoors.
+  if (level.indoor) return { ox, oy, w, h, full, cut: full, sun };
   const g2 = new GBuffer(ox, oy, w, h);
   g2.draw(base);
   g2.draw(low);

@@ -103,6 +103,8 @@ export const C = {
   rain: color('6c84a8'),
   rainDim: color('3c4c72'),
   splash: color('a8bcd8'),
+  /** Phosphor of the call screen, dark to burning. */
+  phos: ramp('050e10 0a2224 16423e 30705e 68aa8c b4e2be ecffe8'),
   title: color('f4ecd6'),
   titleLow: color('c8bcae'),
   ghost: ramp('16343e 27565c 47868a 7cbcb4 b8e6d6 eefff2'),
@@ -117,7 +119,7 @@ function blend(c: number, t: number, k: number): number {
   return (0xff000000 | ch(16) | ch(8) | ch(0)) >>> 0;
 }
 
-for (const c of [...RAMPS.glow, ...RAMPS.lamplit, ...C.night, C.star, C.starDim, C.moonSea, ...C.ghost]) nocturnal.add(c);
+for (const c of [...RAMPS.glow, ...RAMPS.lamplit, ...C.night, ...C.phos, C.star, C.starDim, C.moonSea, ...C.ghost]) nocturnal.add(c);
 
 const abgr = (hex: number) => ((hex & 255) << 16) | (hex & 0xff00) | (hex >> 16);
 
